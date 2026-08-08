@@ -1,0 +1,549 @@
+{
+  "files": [
+    {
+      "file": "tech_training_data.parquet",
+      "status": "WARN",
+      "row_count": 2072,
+      "date_min": "2018-01-02 00:00:00",
+      "date_max": "2026-03-31 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 129 day(s) stale (latest row 2026-03-31)"
+      ]
+    },
+    {
+      "file": "tech_training_data_aapl.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_aapl_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2074,
+      "date_min": "2018-01-02 00:00:00",
+      "date_max": "2026-04-02 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 127 day(s) stale (latest row 2026-04-02)"
+      ]
+    },
+    {
+      "file": "tech_training_data_alab.parquet",
+      "status": "WARN",
+      "row_count": 531,
+      "date_min": "2024-03-20 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_alab_stationary.parquet",
+      "status": "WARN",
+      "row_count": 531,
+      "date_min": "2024-03-20 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_amd.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "1 single-day RawClose move(s) exceeding 50% (max 52.3%)",
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_amd_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "1 single-day RawClose move(s) exceeding 50% (max 52.3%)",
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_amzn.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_amzn_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_avgo.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_googl.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_googl_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_intc.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_intc_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_meta.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_meta_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_mrvl.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_mrvl_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_msft.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_msft_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_mu_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2851,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-05 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 94 day(s) stale (latest row 2026-05-05)"
+      ]
+    },
+    {
+      "file": "tech_training_data_nvda.parquet",
+      "status": "WARN",
+      "row_count": 2847,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-04-29 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 100 day(s) stale (latest row 2026-04-29)"
+      ]
+    },
+    {
+      "file": "tech_training_data_nvda_5m_stationary.parquet",
+      "status": "WARN",
+      "row_count": 3042,
+      "date_min": "2026-02-17 09:30:00",
+      "date_max": "2026-04-13 15:55:00",
+      "issues": [],
+      "warnings": [
+        "largest gap between consecutive rows is 4 day(s)",
+        "data is 116 day(s) stale (latest row 2026-04-13)"
+      ]
+    },
+    {
+      "file": "tech_training_data_nvda_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2848,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-04-30 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 99 day(s) stale (latest row 2026-04-30)"
+      ]
+    },
+    {
+      "file": "tech_training_data_riot_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2074,
+      "date_min": "2018-01-02 00:00:00",
+      "date_max": "2026-04-02 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 127 day(s) stale (latest row 2026-04-02)"
+      ]
+    },
+    {
+      "file": "tech_training_data_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2071,
+      "date_min": "2018-01-02 00:00:00",
+      "date_max": "2026-03-30 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 130 day(s) stale (latest row 2026-03-30)"
+      ]
+    },
+    {
+      "file": "tech_training_data_tsla.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_tsla_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_tsm.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    },
+    {
+      "file": "tech_training_data_tsm_stationary.parquet",
+      "status": "WARN",
+      "row_count": 2849,
+      "date_min": "2015-01-02 00:00:00",
+      "date_max": "2026-05-01 00:00:00",
+      "issues": [],
+      "warnings": [
+        "data is 98 day(s) stale (latest row 2026-05-01)"
+      ]
+    }
+  ],
+  "cross_file_consistency": [
+    {
+      "ticker": "default",
+      "raw_file": "tech_training_data.parquet",
+      "stationary_file": "tech_training_data_stationary.parquet",
+      "status": "WARN",
+      "overlap_rows": 2071,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 1,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": [
+        "date coverage differs: 1 date(s) only in raw, 0 only in stationary"
+      ]
+    },
+    {
+      "ticker": "aapl",
+      "raw_file": "tech_training_data_aapl.parquet",
+      "stationary_file": "tech_training_data_aapl_stationary.parquet",
+      "status": "WARN",
+      "overlap_rows": 2074,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 775,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": [
+        "date coverage differs: 775 date(s) only in raw, 0 only in stationary"
+      ]
+    },
+    {
+      "ticker": "alab",
+      "raw_file": "tech_training_data_alab.parquet",
+      "stationary_file": "tech_training_data_alab_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 531,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "amd",
+      "raw_file": "tech_training_data_amd.parquet",
+      "stationary_file": "tech_training_data_amd_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "amzn",
+      "raw_file": "tech_training_data_amzn.parquet",
+      "stationary_file": "tech_training_data_amzn_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "avgo",
+      "raw_file": "tech_training_data_avgo.parquet",
+      "stationary_file": null,
+      "status": "SKIP",
+      "overlap_rows": 0,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "googl",
+      "raw_file": "tech_training_data_googl.parquet",
+      "stationary_file": "tech_training_data_googl_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "intc",
+      "raw_file": "tech_training_data_intc.parquet",
+      "stationary_file": "tech_training_data_intc_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "meta",
+      "raw_file": "tech_training_data_meta.parquet",
+      "stationary_file": "tech_training_data_meta_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "mrvl",
+      "raw_file": "tech_training_data_mrvl.parquet",
+      "stationary_file": "tech_training_data_mrvl_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "msft",
+      "raw_file": "tech_training_data_msft.parquet",
+      "stationary_file": "tech_training_data_msft_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "mu",
+      "raw_file": null,
+      "stationary_file": "tech_training_data_mu_stationary.parquet",
+      "status": "SKIP",
+      "overlap_rows": 0,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "nvda",
+      "raw_file": "tech_training_data_nvda.parquet",
+      "stationary_file": "tech_training_data_nvda_stationary.parquet",
+      "status": "WARN",
+      "overlap_rows": 2847,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 1,
+      "issues": [],
+      "warnings": [
+        "date coverage differs: 0 date(s) only in raw, 1 only in stationary"
+      ]
+    },
+    {
+      "ticker": "nvda_5m",
+      "raw_file": null,
+      "stationary_file": "tech_training_data_nvda_5m_stationary.parquet",
+      "status": "SKIP",
+      "overlap_rows": 0,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "riot",
+      "raw_file": null,
+      "stationary_file": "tech_training_data_riot_stationary.parquet",
+      "status": "SKIP",
+      "overlap_rows": 0,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "tsla",
+      "raw_file": "tech_training_data_tsla.parquet",
+      "stationary_file": "tech_training_data_tsla_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    },
+    {
+      "ticker": "tsm",
+      "raw_file": "tech_training_data_tsm.parquet",
+      "stationary_file": "tech_training_data_tsm_stationary.parquet",
+      "status": "PASS",
+      "overlap_rows": 2849,
+      "rawclose_mismatches": 0,
+      "raw_only_dates": 0,
+      "stationary_only_dates": 0,
+      "issues": [],
+      "warnings": []
+    }
+  ]
+}

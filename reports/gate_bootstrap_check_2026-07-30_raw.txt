@@ -1,0 +1,71 @@
+D:\code\agentic-development\reinforcement-learning-stocks\.venv\Lib\site-packages\stable_baselines3\common\on_policy_algorithm.py:150: UserWarning: You are trying to run PPO on the GPU, but it is primarily intended to run on the CPU when not using a CNN policy (you are using ActorCriticPolicy which should be a MlpPolicy). See https://github.com/DLR-RM/stable-baselines3/issues/1245 for more info. You can pass `device='cpu'` or `export CUDA_VISIBLE_DEVICES=` to force using the CPU.Note: The model will train, but the GPU utilization will be poor and the training might take longer than on CPU.
+  warnings.warn(
+Traceback (most recent call last):
+  File "D:\code\agentic-development\reinforcement-learning-stocks\scripts\gate_bootstrap_check.py", line 257, in main
+    check_ticker(ticker, config[ticker])
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\code\agentic-development\reinforcement-learning-stocks\scripts\gate_bootstrap_check.py", line 205, in check_ticker
+    signal_df = simulate_ensemble_signals_explicit(test_df, ticker, leaderboard_csv, run_label, active_seeds)
+  File "D:\code\agentic-development\reinforcement-learning-stocks\scripts\gate_bootstrap_check.py", line 86, in simulate_ensemble_signals_explicit
+    raise RuntimeError(f"No models loaded for {ticker} (run_label={run_label}, seeds={active_seeds}).")
+RuntimeError: No models loaded for amzn (run_label=sweep_amzn_stage1_v2, seeds=[7, 13, 42]).
+Traceback (most recent call last):
+  File "D:\code\agentic-development\reinforcement-learning-stocks\scripts\gate_bootstrap_check.py", line 257, in main
+    check_ticker(ticker, config[ticker])
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\code\agentic-development\reinforcement-learning-stocks\scripts\gate_bootstrap_check.py", line 205, in check_ticker
+    signal_df = simulate_ensemble_signals_explicit(test_df, ticker, leaderboard_csv, run_label, active_seeds)
+  File "D:\code\agentic-development\reinforcement-learning-stocks\scripts\gate_bootstrap_check.py", line 86, in simulate_ensemble_signals_explicit
+    raise RuntimeError(f"No models loaded for {ticker} (run_label={run_label}, seeds={active_seeds}).")
+RuntimeError: No models loaded for googl (run_label=googl_ppo_pilot, seeds=[13]).
+Promotion status per staging/models/ensemble_config.json (canonical source per CLAUDE.md) vs CLAUDE.md's 'Promoted Tickers' table:
+  CLAUDE.md table claims: NVDA Promoted, AMD Promoted, MU Promoted (only these three listed).
+    NVDA: production_ready=True, active_seeds=[3, 13, 7, 42], run_label='nvda-ppo-minhold1-extended'
+    AAPL: production_ready='monitor', active_seeds=[6, 8, 1], run_label=None
+    AMD: production_ready=False, active_seeds=[21], run_label='amd-masked-ppo-v1-low-friction'
+    MU: production_ready=True, active_seeds=[3, 7, 42], run_label='mu-phase1-baseline'
+    AMZN: production_ready=True, active_seeds=[7, 13, 42], run_label='sweep_amzn_stage1_v2'
+    GOOGL: production_ready=True, active_seeds=[13], run_label='googl_ppo_pilot'
+
+
+======================================================================
+NVDA -- production_ready=True
+======================================================================
+  test period: 2024-08-14 00:00:00 .. 2026-04-29 00:00:00 (428 bars)
+  loaded seeds: [3, 7, 13, 42] (requested: [3, 7, 13, 42])
+  point estimates: actionable_accuracy=0.5595 (n=336), trade_win_rate=0.5399 (n=363), mean_trade_edge=0.00092
+  empirical block length (mean action run-length): 5 bars
+  Gate 2 (trade_win_rate >= 0.5): point=0.5399, 95% CI=[0.4931, 0.5868] -> DOES NOT CLEAR corrected bar
+  Gate 1 (actionable_accuracy >= 0.525): point=0.5595, 95% CI=[0.5089, 0.6042] -> DOES NOT CLEAR corrected bar
+
+======================================================================
+AMD -- production_ready=False
+======================================================================
+  SKIPPED: not marked production_ready=true in ensemble_config.json (value: False). Notes: UN-PROMOTED 2026-07-06: diagnose_amd.py confirms policy collapse - deterministic eval picks 'flat/cash' on every bar (probs ~58/42 cash/long, never crosses 50%). test_trade_rate=0.0 across all promoted rows. Needs retrain with Phase 1 telemetry, not a config fix.
+
+======================================================================
+MU -- production_ready=True
+======================================================================
+  test period: 2024-08-19 00:00:00 .. 2026-05-05 00:00:00 (429 bars)
+  loaded seeds: [3, 7, 42] (requested: [3, 7, 42])
+  point estimates: actionable_accuracy=0.5509 (n=403), trade_win_rate=0.5469 (n=426), mean_trade_edge=0.00473
+  empirical block length (mean action run-length): 86 bars
+  Gate 2 (trade_win_rate >= 0.5): point=0.5469, 95% CI=[0.5117, 0.5986] -> CLEARS corrected bar
+  Gate 1 (actionable_accuracy >= 0.525): point=0.5509, 95% CI=[0.5161, 0.6030] -> DOES NOT CLEAR corrected bar
+
+======================================================================
+AMZN -- production_ready=True
+======================================================================
+  test period: 2024-08-16 00:00:00 .. 2026-05-01 00:00:00 (428 bars)
+  ERROR checking AMZN: RuntimeError('No models loaded for amzn (run_label=sweep_amzn_stage1_v2, seeds=[7, 13, 42]).') -- skipping, see traceback below
+
+======================================================================
+GOOGL -- production_ready=True
+======================================================================
+  test period: 2024-08-16 00:00:00 .. 2026-05-01 00:00:00 (428 bars)
+  ERROR checking GOOGL: RuntimeError('No models loaded for googl (run_label=googl_ppo_pilot, seeds=[13]).') -- skipping, see traceback below
+
+======================================================================
+AAPL -- production_ready=monitor
+======================================================================
+  SKIPPED: not marked production_ready=true in ensemble_config.json (value: 'monitor'). Notes: 6/10 active. borderline ensemble or marginal alpha

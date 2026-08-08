@@ -2,6 +2,7 @@ gymnasium[box2d,atari]
 Shimmy[atari]
 numpy
 pandas
+duckdb
 matplotlib
 stable-baselines3
 sb3-contrib

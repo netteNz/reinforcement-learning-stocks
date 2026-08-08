@@ -1,0 +1,18 @@
+{
+  "ticker": "AMD",
+  "seed": 13,
+  "entropy": {
+    "mean": 0.646505858871963,
+    "std": 0.053031557103143105,
+    "min": 0.5074965357780457,
+    "max": 0.6931471824645996
+  },
+  "action_distribution": {
+    "action_0_flat": 0.03540903540903541,
+    "action_1_long": 0.9645909645909646
+  },
+  "mean_action_prob": 0.6098398769385794,
+  "value_estimate_mean": 2.501587961386475,
+  "in_cooldown_ratio": 0.0,
+  "forced_action_ratio": 0.0
+}

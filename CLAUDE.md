@@ -318,6 +318,22 @@ See `PROJECT_STATE.md` Section 9 for detailed acceptance criteria.
 
 ---
 
+## Azure Scope (Foundry Agent Work)
+
+For anything Azure-related in this project (see `FOUNDRY_AGENT_SPEC.md` for the current Foundry agent design), keep scope narrow:
+
+- **In scope:** Microsoft Foundry (Agent Service, model deployments), Azure OpenAI / Foundry Models, Azure AI Search (if RAG is added later). These are the must-haves for the agent's live-API design.
+- **Out of scope by default:** broader Azure infra (networking, App Service, AKS, etc.) unless the task specifically requires it. Don't propose full Azure architectures for what is a single agent + API surface.
+- Use the Microsoft Learn MCP (`microsoft_docs_search` / `microsoft_docs_fetch`) to ground any Azure/Foundry claims in current docs rather than assuming from training data — pricing and API surfaces change frequently.
+
+---
+
+## Subagent Dispatch Preferences
+
+When dispatching `Explore` subagents in this project, use the Haiku model (pass `model: "haiku"` on the `Agent` call) **only for simple code-location lookups** (finding a function, tracing where a file is used, locating a definition). Do **not** use Haiku for tasks that require precise extraction of numbers from CSVs, leaderboards, or metrics files — a same-prompt comparison against the default model showed Haiku fabricating Sharpe-ratio values while reading `experiment_leaderboard_history.csv` (wrong numbers, confirmed against the real file, while the surrounding narrative still read as plausible). For anything numeric/data-extraction-heavy, use the default model.
+
+---
+
 ## Common Issues & Diagnostics
 
 ### Issue: Model not found in leaderboard

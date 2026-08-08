@@ -41,6 +41,49 @@ re-promoted.
 
 ---
 
+## ADDENDUM — 2026-08-08 AMD collapse root-caused and fixed (data caches refreshed)
+
+Caches for NVDA/AMD/MU were 94-130 days stale (last refreshed ~Feb-May 2026);
+refreshed via new `scripts/refresh_ticker_caches.py`. A DuckDB-based integrity
+checker (`src/data_integrity.py`, `scripts/check_data_integrity.py`) and a
+sweep-drift comparator (`src/sweep_drift.py`, `scripts/compare_sweep_drift.py`)
+were built this session and used to detect behavioral drift after the refresh
+— see `sessions/session-2026-08-08-data-refresh-and-amd-collapse-fix.md` for
+full detail.
+
+**AMD's collapse is root-caused, not just reproduced.** Following this
+document's own "Next step" above: reran AMD with `--phase1-telemetry`
+(`data/audit/phase1_runs/amd-low-friction-minhold1-8updates-0808/seed*/entropy.csv`)
+and confirmed the near-50/50 deadlock directly in the logits — early training
+sits at `entropy≈0.693` (=ln 2, literal coin flip), `action_prob≈0.50`. Under
+the old `min_hold_bars=3`, this coin flip has always resolved toward cash
+(matching the 2026-07-06 finding above). The mechanism: masking locks the
+policy into a new position for `min_hold_bars` steps after any trade, so a
+higher min-hold makes an early bad exploratory trade more costly — this is
+the *exact* mechanism already identified and fixed for NVDA (line ~92: fixed
+by reducing `min_hold_bars` 3→1). AMD's config was never given that same fix.
+
+Reran AMD with `--min-hold-bars 1` (was 3), 5 seeds, `--n-envs 4` (halved
+from default 8 to double policy updates per run to ~8, same total
+`--timesteps 60000` budget): **all 5 seeds recovered from total collapse.**
+Seed 7 passes 6/6 gates (Sharpe 1.70, alpha +2.33, accuracy 54.5%, trade rate
+70.3%). The other 4 seeds also recovered (Sharpe 1.39-1.42, alpha +1.71-1.83)
+but overtrade (Gate 6 fails, 98-100% trade rate) — a separate, smaller reward-
+tuning problem, not the collapse.
+
+MU also has a newly-collapsed seed (seed 3, in `mu-phase1-baseline-refresh-0807`)
+with the identical "always Hold" telemetry signature, confirmed via new
+`scripts/diagnose_seed_collapse.py`. MU already uses `min_hold_bars=1`, so
+this is likely the generic near-tie failure mode rather than the same
+min-hold mechanism — not yet root-caused.
+
+`staging/models/ensemble_config.json` and this document's promoted-tickers
+table were **not** updated — re-promoting AMD (or dropping the collapsed MU
+seed) is a decision left for the user, not applied automatically from one
+sweep.
+
+---
+
 ## 1. Executive Summary
 
 The **Binary PPO + Min-Hold Constraints** architecture has successfully promoted **3 tickers**: NVDA, AMD, and MU.
