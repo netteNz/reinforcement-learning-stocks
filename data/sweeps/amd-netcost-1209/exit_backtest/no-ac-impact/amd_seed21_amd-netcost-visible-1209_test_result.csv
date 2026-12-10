@@ -1,0 +1,2 @@
+name,sharpe,alpha_vs_qqq,max_drawdown,cumulative_return,avg_hold_bars,exit_rate,trade_count,win_rate,checkpoint_run_labels_by_seed,checkpoint_seeds,checkpoint_cache_file,checkpoint_cache_mtime,checkpoint_ac_impact_enabled,checkpoint_ac_impact_alpha,checkpoint_ac_impact_beta,checkpoint_realistic_execution
+trailing_8pct,0.9924,-1.5105,-0.4533,0.9874,10.88,0.1093,32,0.375,{21: 'amd-netcost-visible-1209'},[21],tech_training_data_amd_stationary.parquet,2026-08-27T05:11:23.323639631,False,,,True
