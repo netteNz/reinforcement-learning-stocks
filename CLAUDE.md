@@ -330,7 +330,7 @@ For anything Azure-related in this project (see `FOUNDRY_AGENT_SPEC.md` for the 
 
 ## Subagent Dispatch Preferences
 
-When dispatching `Explore` subagents in this project, use the Haiku model (pass `model: "haiku"` on the `Agent` call) **only for simple code-location lookups** (finding a function, tracing where a file is used, locating a definition). Do **not** use Haiku for tasks that require precise extraction of numbers from CSVs, leaderboards, or metrics files — a same-prompt comparison against the default model showed Haiku fabricating Sharpe-ratio values while reading `experiment_leaderboard_history.csv` (wrong numbers, confirmed against the real file, while the surrounding narrative still read as plausible). For anything numeric/data-extraction-heavy, use the default model.
+When dispatching `Explore` subagents in this project, use the Sonnet model (pass `model: "sonnet"` on the `Agent` call) **only for simple code-location lookups** (finding a function, tracing where a file is used, locating a definition). Do **not** use this override for tasks that require precise extraction of numbers from CSVs, leaderboards, or metrics files — a same-prompt comparison against the default model showed Haiku fabricating Sharpe-ratio values while reading `experiment_leaderboard_history.csv` (wrong numbers, confirmed against the real file, while the surrounding narrative still read as plausible). For anything numeric/data-extraction-heavy, use the default model.
 
 ---
 
