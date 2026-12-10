@@ -61,12 +61,65 @@ Started from a simple question ("can I add duckdb to traverse the parquets?") an
 - **Partially done**: AMD's 4 non-champion seeds need reward tuning (turnover penalty) to fix overtrading before a real ensemble is viable. MU seed 3's collapse is observed and characterized but not yet root-caused (unlike AMD, no known architectural fix identified).
 - **Known issues/risks**: `ensemble_config.json` and CLAUDE.md's promoted-tickers table are intentionally untouched — they do not yet reflect any of this session's findings. Anyone reading CLAUDE.md's "Promoted Tickers" table without reading this file or `PROJECT_STATE.md`'s addenda will see stale status (AMD listed "✅ Promoted" there despite `production_ready: false` in the actual config).
 
-## Next steps
-- [ ] Decide whether to re-promote AMD off the `min_hold_bars=1` fix — needs either a broader seed sweep to get more 6/6 champions, or accept seed 7 alone with the overtrade caveat.
-- [ ] Tune `reward_turnover_penalty_scale` up slightly for AMD's 4 overtrading seeds and rerun to see if more reach 6/6.
-- [ ] Root-cause MU seed 3's collapse the same way (phase1-telemetry rerun) — its `min_hold_bars=1` already matches the "fixed" value, so the mechanism is likely different from AMD's.
-- [ ] Update `ensemble_config.json` and CLAUDE.md's promoted-tickers table once a decision is made — do not let this drift further out of sync (this is exactly how AMD ended up "re-promoted on a Sharpe number pulled from a run that made zero trades" per the 2026-07-06 addendum).
-- [ ] Consider committing this session's new tooling (`src/data_integrity.py`, `src/sweep_drift.py`, `scripts/*`, tests) — nothing has been committed yet.
+## Next steps (superseded — see "Continued" section below for the live list)
+
+---
+
+## Continued (same day, post-commit `7b8b2fe`) — PAUSED HERE, resume tomorrow
+
+Everything above this line is committed. Everything below is **uncommitted** as of pausing.
+
+### 7) Disproved "not enough policy updates" as AMD's root cause
+- User asked to test whether more policy updates (not just the 8 from the committed fix) would let the policy learn genuine state-dependent behavior instead of "buy once, hold forever." Ran AMD at `--timesteps 400000 --n-envs 8` (~24 updates vs ~8), 5 seeds, `--phase1-telemetry`, watched live via a `Monitor` task polling `entropy.csv` for the same collapse signature (entropy→near-0, `action_prob`→>0.95 sustained).
+- Seeds 3 and 7 both reproduced the **identical** single-entry-then-hold-forever pattern (confirmed via direct policy replay, not just telemetry) despite 6.67x more training. **Stopped the run early** (killed both the training task and the Monitor) once 2/5 seeds confirmed the pattern, to avoid burning compute on seeds 13/21/42 — same result was near-certain.
+- Conclusion: not a training-budget problem.
+
+### 8) Found the real root cause: AMD's entire history is one dominant trend, not a reward bug
+- User asked whether exit signals (`ExitManager`) are part of "the whole thing" — good catch. Confirmed `_simulate_with_model` (the function behind every leaderboard/gate metric used all session) runs the raw model through `TradingEnv` with **no `ExitManager` involved at all**; `ExitManager` only appears in `src/ensemble.py`, `src/trading_agent.py`, `scripts/backtest_exit_rules.py` — a separate downstream pathway.
+- Checked `data/audit/exit_backtest/backtest_summary.md`'s hardcoded `BASELINES` dict: pre-collapse AMD (captured 2026-05-18, before whatever caused the later collapse) had `avg_hold_bars=3.6` with **no exit rule applied** — proof a healthy AMD model does cycle in/out on its own; `ExitManager` is a refinement layered on top, not a crutch for a model that never exits at all. So "buy once, hold 400+ bars" is genuinely abnormal, not excused by the two-layer architecture.
+- My first theory (reward_turnover_penalty=0 removes all cost to holding) doesn't hold up mechanically — that penalty fires on *any* position change, entry or exit, so raising it would penalize selling too.
+- **Real cause, confirmed with data**: AMD's buy-and-hold return is **+3016% (train, 2015-2023), +74% (val), +233% (test)** — every split, not just one window. A Sharpe-maximizing policy correctly converges to "stay long" because that's genuinely close to optimal across the *entire* available history; there's no regime in the data where exiting would have paid off in aggregate, despite real drawdowns (-65%/-39%/-48%) along the way. This is the same pattern already documented for MU ("Gate 6 Waiver... documented bull cycle") — AMD just hadn't been recognized as one yet.
+
+### 9) Found the repo's own prescriptive playbook for this exact situation
+- `.github/skills/wave-aware-refinement-fallback/SKILL.md` — not one of my invokable Claude Code skills (authored for a different agent framework, `.github/` convention), but verified accurate against real code (correctly references `min_hold_bars`, `ExitManager`, ticker set, Binary PPO/masking). Its diagnosis section describes AMD's exact situation. Prescription: stop trying to make PPO learn exits; separate entry (PPO) from exit (`ExitManager`), matching how NVDA/MU already run.
+- A sibling file, `.github/skills/quant-refinement-engineer/SKILL.md`, was checked and found **inaccurate** against this codebase (wrong config path `configs/ensemble_config.json` vs real `staging/models/ensemble_config.json`; wrong entry point `src/train.py` vs real `src/experiments.py`; example `action_masks()` snippet doesn't match the real masking logic) — flagged to the user, not trusted.
+
+### 10) Built a single-model override for `scripts/backtest_exit_rules.py`, found and fixed a real bug
+- **Blocker**: the script only loads models via `ensemble_config.json`'s `active_seeds` (AMD: `[21]`, the old broken seed) — no way to backtest our new seed-7 champion without editing that config, which is off-limits without a promotion decision.
+- Added `--model-seed`/`--model-run-label` CLI flags, a `_SingleModelEnsemble` adapter class, and `_load_single_model_ensemble()` (reuses `diagnose_seed_collapse.load_row`/`load_model` rather than duplicating). Output written to new filenames (`amd_seed7_amd-low-friction-minhold1-8updates-0808_{val_results,test_result}.csv`, `backtest_summary_amd_seed7_*.md`) so the existing pre-collapse baseline files aren't touched.
+- **First attempt silently produced zero trades on every config, including `no_exit`.** Root cause (two-fold): (1) a hand-rolled logit/softmax extraction bypassed SB3's own obs-shape validation, masking a real shape mismatch (27 vs 28 dims); (2) more importantly, `_run_one_config`'s hardcoded env never sets `use_cooldown_obs=True`, so `TradingEnv._get_obs()` fed **raw, unnormalized** `[balance≈10000, shares_held]` into the observation instead of the normalized ratios the model actually trained on — wildly out-of-distribution input that saturates the policy into a fixed output regardless of market state.
+- Fixed by (a) switching to `model.predict(obs, deterministic=True)`, mirroring `src/ensemble.py`'s already-proven `SparseEnsemble.ensemble_predict`, and (b) threading an `obs_kwargs` override through `_run_one_config` that applies the leaderboard row's real `use_cooldown_obs`/`binary_actions`/`min_hold_bars` — while deliberately leaving friction params (`spread_bps`, `slippage_bps`, `transaction_cost_rate`, `trade_penalty`) at the tool's own realistic values (that split is the tool's actual purpose, not a bug).
+
+### 11) Real exit-rule result for AMD seed 7 — promising
+Ran: `.venv/Scripts/python scripts/backtest_exit_rules.py --ticker amd --leaderboard data/experiment_leaderboard_refresh_audit.csv --model-run-label amd-low-friction-minhold1-8updates-0808 --model-seed 7`
+
+Val sweep selected `trailing_10pct` (Sharpe 1.152, 10 trades, 30.4 avg hold). Test result:
+
+| Metric | no_exit baseline (2026-05-18) | seed-7 + `trailing_10pct` |
+|---|---|---|
+| Sharpe | 0.986 | **1.559** |
+| Max drawdown | -0.555 | -0.287 (better) |
+| Win rate | 0.488 | 0.600 |
+| Avg hold | 3.6 bars | 49.8 bars |
+| Trades | — | 5 |
+
+3/4 success criteria PASS (Sharpe, MaxDD, win_rate); only `exit_rate in [0.02,0.15]` fails narrowly (actual 0.160). This is a genuinely strong result — beats the pre-collapse historical baseline on Sharpe and drawdown. **Not yet interpreted with the user** (session paused right after this output).
+
+## Current state (updated)
+- Committed (`7b8b2fe`): everything through section 6 above.
+- **Uncommitted**: `scripts/backtest_exit_rules.py` (single-model override + obs_kwargs fix), new files under `data/audit/exit_backtest/` (seed-7 backtest results) and `data/audit/phase1_runs/amd-low-friction-minhold1-400k-8envs-0808/` (partial telemetry from the stopped 400k run — only seeds 3 and 7 have data), one orphaned model checkpoint (`model_20260808-051235Z_..._400k-8envs-0808_seed3.zip`).
+- `tests/test_backtest_exit_rules.py` was planned (per the approved plan's Verification section) but **not yet written** — next session should add it before considering this done.
+- `bash.exe.stackdump` (stray MSYS2 crash log, unrelated) and `.claude/settings.local.json`/`package-lock.json` (unrelated local/tooling diffs) are present but not part of this work — exclude from any future commit, same as last time.
+
+## Next steps (live list, resume here)
+- [ ] **Interpret the seed-7 + trailing_10pct result with the user** — decide if this is good enough to consider for promotion, or if Part C's Hypothesis 2 (`reward_drawdown_penalty_scale` increase) is still worth testing on top.
+- [ ] Write `tests/test_backtest_exit_rules.py` for the `_SingleModelEnsemble` adapter / CLI override / `obs_kwargs` threading (planned, not done).
+- [ ] Run the full test suite (`pytest tests/ -v`) before committing this batch — not yet re-verified since the `backtest_exit_rules.py` changes.
+- [ ] Consider running the same single-model exit-rule backtest against AMD's other 4 recovered seeds (3/13/21/42) for comparison — they overtrade raw but might also respond well to exit rules.
+- [ ] Root-cause MU seed 3's collapse (phase1-telemetry rerun) — still unresolved, its `min_hold_bars=1` already matches AMD's fix so the mechanism is likely different.
+- [ ] Once a promotion decision is made for AMD (and MU seed 3 is resolved), update `ensemble_config.json` and CLAUDE.md's promoted-tickers table — don't let this drift out of sync again.
+- [ ] Commit this batch (`backtest_exit_rules.py` + new audit/telemetry files) once tests are written and passing.
+- [ ] Clean up the orphaned 400k-run artifacts (partial telemetry, one stray model checkpoint) — decide whether to keep as evidence or delete; they document the disproven "more updates" hypothesis so probably worth keeping, but flag for the user.
 
 ## Commands reference
 - Refresh caches: `.venv/Scripts/python scripts/refresh_ticker_caches.py --tickers nvda,amd,mu`
@@ -74,3 +127,5 @@ Started from a simple question ("can I add duckdb to traverse the parquets?") an
 - Sweep drift comparison: `.venv/Scripts/python scripts/compare_sweep_drift.py --write-report`
 - Collapse diagnostic: `.venv/Scripts/python scripts/diagnose_seed_collapse.py --leaderboard <csv> --ticker <T> --run-label <label> --seed <N>`
 - AMD fix reproduction: see the exact one-liner in `PROJECT_STATE.md`'s 2026-08-08 addendum or this file's section 5.
+- Single-model exit-rule backtest: `.venv/Scripts/python scripts/backtest_exit_rules.py --ticker amd --leaderboard data/experiment_leaderboard_refresh_audit.csv --model-run-label amd-low-friction-minhold1-8updates-0808 --model-seed 7`
+- Plan file for this whole arc: `C:\Users\Emanuel\.claude\plans\we-should-implement-it-cuddly-truffle.md` (Part C / next-hypothesis section still relevant tomorrow).
