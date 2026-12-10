@@ -55,3 +55,6 @@ models/ppo_trading_bot_with_news.zip
 
 # Large reports
 reports/sanity_scan_report.json
+
+# Personal Claude Code settings
+.claude/settings.local.json
