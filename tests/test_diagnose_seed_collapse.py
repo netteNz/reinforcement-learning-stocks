@@ -75,3 +75,34 @@ def test_build_env_kwargs_casts_bools_and_ints() -> None:
     assert isinstance(kwargs["rolling_reward_window"], int)
     assert isinstance(kwargs["min_hold_bars"], int)
     assert isinstance(kwargs["transaction_cost_rate"], float)
+
+
+def test_build_env_kwargs_old_row_without_execution_columns_uses_legacy_defaults() -> None:
+    """Rows written before realistic_execution/rebalance_band/initial_balance were recorded."""
+    row = pd.DataFrame([_row_dict()]).iloc[0]
+    assert "realistic_execution" not in row.index
+
+    kwargs = diagnose_seed_collapse.build_env_kwargs(row)
+
+    assert kwargs["realistic_execution"] is False
+    assert kwargs["rebalance_band"] == 0.05
+    assert kwargs["initial_balance"] == 1000.0
+
+
+def test_build_env_kwargs_nan_execution_columns_use_legacy_defaults(tmp_path) -> None:
+    """Old and new rows concatenated in one CSV: old rows read back as NaN."""
+    new_row = _row_dict(seed=7, realistic_execution=1, rebalance_band=0.1, initial_balance=10000.0)
+    csv_path = tmp_path / "leaderboard.csv"
+    pd.DataFrame([_row_dict(), new_row]).to_csv(csv_path, index=False)
+
+    old = diagnose_seed_collapse.load_row(csv_path, "mu", "mu-phase1-baseline-refresh-0807", 3)
+    new = diagnose_seed_collapse.load_row(csv_path, "mu", "mu-phase1-baseline-refresh-0807", 7)
+    old_kwargs = diagnose_seed_collapse.build_env_kwargs(old)
+    new_kwargs = diagnose_seed_collapse.build_env_kwargs(new)
+
+    assert old_kwargs["realistic_execution"] is False
+    assert old_kwargs["rebalance_band"] == 0.05
+    assert old_kwargs["initial_balance"] == 1000.0
+    assert new_kwargs["realistic_execution"] is True
+    assert new_kwargs["rebalance_band"] == 0.1
+    assert new_kwargs["initial_balance"] == 10000.0

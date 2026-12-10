@@ -52,9 +52,21 @@ ENV_KWARG_COLUMNS = [
     "reward_drawdown_penalty_scale",
     "reward_action_bonus_scale",
     "reward_turnover_penalty_scale",
+    "realistic_execution",
+    "rebalance_band",
+    "initial_balance",
 ]
-BOOL_COLUMNS = {"reward_ignore_transaction_cost", "binary_actions", "use_cooldown_obs"}
+BOOL_COLUMNS = {"reward_ignore_transaction_cost", "binary_actions", "use_cooldown_obs", "realistic_execution"}
 INT_COLUMNS = {"rolling_reward_window", "min_hold_bars"}
+FLOAT_COLUMNS = {"rebalance_band", "initial_balance"}
+# Columns added after the first leaderboard rows were written. Older rows either lack them
+# or (after a concat with newer rows) hold NaN; those runs used the legacy execution path at
+# the TradingEnv default balance, so these values reproduce them exactly.
+LEGACY_ENV_DEFAULTS = {
+    "realistic_execution": False,
+    "rebalance_band": 0.05,
+    "initial_balance": 1000.0,
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -81,11 +93,18 @@ def load_row(leaderboard_path: Path, ticker: str, run_label: str, seed: int) -> 
 def build_env_kwargs(row: pd.Series) -> dict:
     kwargs = {}
     for col in ENV_KWARG_COLUMNS:
-        value = row[col]
+        if col in LEGACY_ENV_DEFAULTS:
+            value = row.get(col, np.nan)
+            if pd.isna(value):
+                value = LEGACY_ENV_DEFAULTS[col]
+        else:
+            value = row[col]
         if col in BOOL_COLUMNS:
             value = bool(value)
         elif col in INT_COLUMNS:
             value = int(value)
+        elif col in FLOAT_COLUMNS:
+            value = float(value)
         elif isinstance(value, (np.floating, np.integer)):
             value = value.item()
         kwargs[col] = value
