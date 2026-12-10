@@ -194,6 +194,9 @@ def check_parquet_file(path: Path) -> dict:
         if hl_violations:
             issues.append(f"{hi_col} < {lo_col} in {hl_violations} row(s)")
 
+    if "RawVolume" not in col_names:
+        issues.append("missing RawVolume column (stale cache predating the Almgren-Chriss cost model — needs rebuild via refresh_ticker_caches.py)")
+
     if "RawClose" in col_names:
         (non_positive,) = duckdb.sql(f"SELECT COUNT(*) FROM {scan} WHERE RawClose <= 0").fetchone()
         if non_positive:

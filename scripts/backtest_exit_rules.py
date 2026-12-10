@@ -26,12 +26,15 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 warnings.filterwarnings("ignore")
 
 from src.ensemble import SparseEnsemble
 from src.exit_manager import ExitManager
 from src.trading_env import TradingEnv
+from diagnose_seed_collapse import load_model as _load_single_model_file
+from diagnose_seed_collapse import load_row as _load_leaderboard_row
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -44,6 +47,16 @@ OUTPUT_DIR = ROOT / "data" / "audit" / "exit_backtest"
 BARS_PER_YEAR = 252
 TRAIN_RATIO = 0.70
 VAL_RATIO = 0.15
+
+# Almgren-Chriss market-impact cost model (Phase B eval-only integration -- see
+# CONTEXT_MAP.md Scope Phasing). Uncalibrated placeholder coefficients: alpha/beta
+# are not fit to this project's real spread/impact data yet, they exist so Phase B
+# can report a directional "does the champion survive realistic size-dependent cost"
+# signal. Recalibrate before treating Phase B's numbers as precise.
+DEFAULT_IMPACT_ALPHA = 0.1
+DEFAULT_IMPACT_BETA = 0.1
+DEFAULT_ADV_WINDOW = 20
+DEFAULT_IMPACT_DECAY_HALFLIFE = 5.0
 
 STATIONARY_COLS = [
     "LogReturn", "VolLogDiff", "RelRange", "RelOpen", "RelMACD", "RSI_Centered",
@@ -214,7 +227,7 @@ def _load_ensemble(
     ensemble_cfg: Dict,
     leaderboard: pd.DataFrame,
     run_label_filter: Optional[str] = None,
-) -> Tuple[SparseEnsemble, bool, bool]:
+) -> Tuple[SparseEnsemble, bool, bool, Dict[int, str]]:
     """
     Load ensemble for ticker, return (ensemble, use_stationary, include_news).
     Filters leaderboard to active seeds and takes best model per seed by Sharpe.
@@ -263,7 +276,65 @@ def _load_ensemble(
     tmp_lb_path.unlink(missing_ok=True)
 
     print(f"  [{ticker.upper()}] loaded {n_loaded} models")
-    return ensemble, use_stationary, include_news
+    actual_run_labels = {int(row["seed"]): str(row["run_label"]) for _, row in ticker_rows.iterrows()}
+    return ensemble, use_stationary, include_news, actual_run_labels
+
+
+class _SingleModelEnsemble:
+    """Adapter so a single named model (identified by leaderboard row, not
+    ensemble_config.json's active_seeds) can run through the same
+    _run_one_config/CONFIGS pipeline used for a full SparseEnsemble.
+
+    Exists because ensemble_config.json's active_seeds for a ticker may not
+    include the seed/run_label we actually want to backtest (e.g. a freshly
+    trained champion not yet promoted) -- editing ensemble_config.json just to
+    run a backtest would be a promotion-adjacent change, which is out of scope
+    here.
+    """
+
+    def __init__(self, seed: int, model, is_maskable: bool):
+        self.models = {seed: model}
+        self.top_models_info = [{"seed": seed}]
+        self._is_maskable = is_maskable
+
+    def ensemble_predict(self, obs: np.ndarray, method: str = "voting") -> Tuple[int, float]:
+        # Mirrors src/ensemble.py's SparseEnsemble.ensemble_predict prediction call
+        # exactly (model.predict(obs, deterministic=True), no action_masks -- the
+        # existing ensemble path doesn't pass masks during backtesting either).
+        _, model = next(iter(self.models.items()))
+        action, _ = model.predict(obs, deterministic=True)
+        action_val = int(action.item() if isinstance(action, np.ndarray) else action)
+        return action_val, 1.0
+
+
+def _load_single_model_ensemble(
+    leaderboard_path: Path, ticker: str, run_label: str, seed: int
+) -> Tuple[_SingleModelEnsemble, bool, bool, Dict[str, Any]]:
+    row = _load_leaderboard_row(leaderboard_path, ticker, run_label, seed)
+    model_path = Path(row["model_path"])
+    if not model_path.exists():
+        raise FileNotFoundError(f"model_path from leaderboard row does not exist locally: {model_path}")
+    model, is_maskable = _load_single_model_file(model_path)
+    use_stationary = bool(row["use_stationary_features"])
+    include_news = bool(row["include_news"])
+    # Observation composition (use_cooldown_obs changes whether balance/shares are fed
+    # normalized or raw) and action interpretation (binary_actions, min_hold_bars) must
+    # match what the model was trained on -- unlike friction params (spread/slippage/
+    # transaction cost), which this tool deliberately overrides with realistic values.
+    obs_kwargs = {
+        "use_cooldown_obs": bool(row["use_cooldown_obs"]),
+        "binary_actions": bool(row["binary_actions"]),
+        "min_hold_bars": int(row["min_hold_bars"]),
+    }
+    # realistic_execution shifts the observation distribution (cooldown bit, balance,
+    # current_weight), so it follows the training row too. Rows written before the column
+    # existed (or NaN after a concat) carry no value; those fall back to the CLI flag.
+    if "realistic_execution" in row.index and not pd.isna(row["realistic_execution"]):
+        obs_kwargs["realistic_execution"] = bool(row["realistic_execution"])
+    print(f"  [{ticker.upper()}] single-model override: seed={seed}, run_label={run_label}, "
+          f"Sharpe={row['test_sharpe_ratio']:.3f}, stationary={use_stationary}, news={include_news}, "
+          f"obs_kwargs={obs_kwargs}")
+    return _SingleModelEnsemble(seed, model, is_maskable), use_stationary, include_news, obs_kwargs
 
 # ---------------------------------------------------------------------------
 # Portfolio simulation
@@ -284,25 +355,43 @@ def _run_one_config(
     df: pd.DataFrame,
     market_cols: List[str],
     debug: bool = False,
+    obs_kwargs: Optional[Dict[str, Any]] = None,
+    ac_kwargs: Optional[Dict[str, Any]] = None,
+    initial_balance: float = 10_000,
+    realistic_execution: bool = False,
 ) -> Dict[str, float]:
     """
     Run portfolio simulation on df with the given exit_manager (or None).
     Returns metrics dict.
+
+    obs_kwargs overrides observation-composition / action-interpretation params
+    (use_cooldown_obs, binary_actions, min_hold_bars) to match what the model was
+    actually trained on -- e.g. use_cooldown_obs=True feeds normalized balance/shares
+    into the observation instead of raw values, which the policy network was never
+    trained to interpret. Friction params (spread/slippage/transaction cost) are
+    intentionally NOT part of this override -- evaluating under realistic friction
+    regardless of training-time friction is this tool's whole purpose.
     """
     price_col = "RawClose" if "RawClose" in df.columns else "Close"
     df_env = df.reset_index(drop=True)
 
-    env = TradingEnv(
-        df_env,
+    env_kwargs: Dict[str, Any] = dict(
         execution_mode="next_bar",
         include_position_in_observation=True,
-            market_feature_columns=market_cols,
-        initial_balance=10_000,
+        market_feature_columns=market_cols,
+        initial_balance=initial_balance,
         transaction_cost_rate=0.001,
         trade_penalty=0.05,
         spread_bps=1.0,
         slippage_bps=1.0,
+        realistic_execution=realistic_execution,
     )
+    if obs_kwargs:
+        env_kwargs.update(obs_kwargs)
+    if ac_kwargs:
+        env_kwargs.update(ac_kwargs)
+
+    env = TradingEnv(df_env, **env_kwargs)
 
     obs, _ = env.reset()
 
@@ -581,22 +670,64 @@ def run_ticker(
     debug: bool = False,
     voting_method: str = "voting",
     exit_rate_min: float = 0.02,
+    ensemble_override: Optional[Tuple[Any, bool, bool]] = None,
+    file_label: Optional[str] = None,
+    obs_kwargs: Optional[Dict[str, Any]] = None,
+    ac_kwargs: Optional[Dict[str, Any]] = None,
+    single_model_run_label: Optional[str] = None,
+    initial_balance: float = 10_000,
+    realistic_execution: bool = False,
 ) -> Dict:
     print(f"\n{'='*60}")
     print(f"  {ticker.upper()} — ExitManager Backtest")
     print(f"{'='*60}")
 
-    run_label_filter = ensemble_cfg[ticker.lower()].get("run_label")
-    ensemble, use_stationary, include_news = _load_ensemble(
-        ticker, ensemble_cfg, leaderboard, run_label_filter=run_label_filter
-    )
-    method = voting_method  # Use CLI arg if provided; otherwise falls back to config
-    if method == "voting":
-        method = ensemble_cfg[ticker.lower()].get("ensemble_method", "voting")
+    run_label_filter = None
+    actual_run_labels: Dict[int, str] = {}
+    if ensemble_override is not None:
+        ensemble, use_stationary, include_news = ensemble_override
+        method = "voting"  # single model -- voting/mean/weighted are all equivalent with one member
+        # Single-model mode looks up an exact (ticker, run_label, seed) leaderboard row --
+        # no fallback substitution happens, so the requested run_label is always the actual one.
+        actual_run_labels = {seed: single_model_run_label for seed in ensemble.models} if single_model_run_label else {}
+    else:
+        run_label_filter = ensemble_cfg[ticker.lower()].get("run_label")
+        ensemble, use_stationary, include_news, actual_run_labels = _load_ensemble(
+            ticker, ensemble_cfg, leaderboard, run_label_filter=run_label_filter
+        )
+        method = voting_method  # Use CLI arg if provided; otherwise falls back to config
+        if method == "voting":
+            method = ensemble_cfg[ticker.lower()].get("ensemble_method", "voting")
 
+    file_label = file_label or ticker
+
+    data_path = _data_path(ticker, use_stationary)
     df = _load_data(ticker, use_stationary, include_news)
     val_df, test_df = _split(df)
     market_cols = _pick_market_cols(df, use_stationary=use_stationary)
+
+    # Checkpoint identity: what exactly this run evaluated, so Phase B output can't get
+    # disconnected from which model/cache-state produced it (the failure mode behind the
+    # AMD zero-trade Sharpe number surviving undetected in a promoted doc).
+    cache_mtime = (
+        pd.Timestamp(data_path.stat().st_mtime, unit="s").isoformat() if data_path.exists() else None
+    )
+    # obs_kwargs (single-model leaderboard row) overrides the CLI flag inside
+    # _run_one_config, so tag the value the env actually ran with.
+    effective_realistic_execution = bool((obs_kwargs or {}).get("realistic_execution", realistic_execution))
+    if effective_realistic_execution != bool(realistic_execution):
+        print(f"  NOTE: realistic_execution={effective_realistic_execution} taken from the leaderboard row "
+              f"(CLI flag was {bool(realistic_execution)})")
+    checkpoint_tag = {
+        "run_labels_by_seed": actual_run_labels,
+        "seeds": sorted(int(s) for s in ensemble.models.keys()),
+        "cache_file": data_path.name,
+        "cache_mtime": cache_mtime,
+        "ac_impact_enabled": bool(ac_kwargs and (ac_kwargs.get("impact_alpha", 0.0) > 0.0 or ac_kwargs.get("impact_beta", 0.0) > 0.0)),
+        "ac_impact_alpha": (ac_kwargs or {}).get("impact_alpha"),
+        "ac_impact_beta": (ac_kwargs or {}).get("impact_beta"),
+        "realistic_execution": effective_realistic_execution,
+    }
 
     print(f"  Data: {_data_path(ticker, use_stationary).name} "
           f"({len(df)} total, val={len(val_df)}, test={len(test_df)})")
@@ -622,14 +753,14 @@ def run_ticker(
         val_rows = []
         for cfg in CONFIGS:
             em = ExitManager(cfg["rule"], cfg["params"]) if cfg["rule"] else None
-            metrics = _run_one_config(ensemble, method, em, val_df, market_cols, debug=(debug and cfg == CONFIGS[0]))
+            metrics = _run_one_config(ensemble, method, em, val_df, market_cols, debug=(debug and cfg == CONFIGS[0]), obs_kwargs=obs_kwargs, ac_kwargs=ac_kwargs, initial_balance=initial_balance, realistic_execution=realistic_execution)
             row = {"name": cfg["name"], **metrics}
             val_rows.append(row)
             marker = f"  [exit={metrics['exit_rate']:.3f}] {cfg['name']:<22} Sharpe={metrics['sharpe']:.3f}"
             print(marker)
 
         val_df_out = pd.DataFrame(val_rows).sort_values("sharpe", ascending=False)
-        val_df_out.to_csv(output_dir / f"{ticker}_val_results.csv", index=False)
+        val_df_out.to_csv(output_dir / f"{file_label}_val_results.csv", index=False)
 
         _print_table(val_df_out.to_dict("records"), title=f"\nVal ranking ({ticker.upper()}):")
 
@@ -652,10 +783,10 @@ def run_ticker(
     best_cfg = next(c for c in CONFIGS if c["name"] == best_cfg_name)
     em_test = ExitManager(best_cfg["rule"], best_cfg["params"]) if best_cfg["rule"] else None
     print(f"\n  Evaluating '{best_cfg_name}' on test split with voting_method='{method}'...")
-    test_metrics = _run_one_config(ensemble, method, em_test, test_df, market_cols, debug=debug)
-    test_row = {"name": best_cfg_name, **test_metrics}
+    test_metrics = _run_one_config(ensemble, method, em_test, test_df, market_cols, debug=debug, obs_kwargs=obs_kwargs, ac_kwargs=ac_kwargs, initial_balance=initial_balance, realistic_execution=realistic_execution)
+    test_row = {"name": best_cfg_name, **test_metrics, **{f"checkpoint_{k}": v for k, v in checkpoint_tag.items()}}
 
-    pd.DataFrame([test_row]).to_csv(output_dir / f"{ticker}_test_result.csv", index=False)
+    pd.DataFrame([test_row]).to_csv(output_dir / f"{file_label}_test_result.csv", index=False)
 
     _print_table([test_row], title=f"Test result ({ticker.upper()}) — {best_cfg_name}:")
 
@@ -671,13 +802,14 @@ def run_ticker(
         "test_metrics": test_metrics,
         "criteria": criteria,
         "exit_rate_min": exit_rate_min,
+        "checkpoint": checkpoint_tag,
     }
 
 # ---------------------------------------------------------------------------
 # Markdown report
 # ---------------------------------------------------------------------------
 
-def _write_summary(results: List[Dict], output_dir: Path) -> None:
+def _write_summary(results: List[Dict], output_dir: Path, summary_filename: str = "backtest_summary.md") -> None:
     lines = ["# ExitManager Backtest Summary\n"]
 
     for r in results:
@@ -687,6 +819,15 @@ def _write_summary(results: List[Dict], output_dir: Path) -> None:
         baseline = BASELINES.get(ticker, {})
 
         lines.append(f"## {ticker.upper()}\n")
+
+        ck = r.get("checkpoint") or {}
+        if ck:
+            ac_state = f"alpha={ck.get('ac_impact_alpha')}, beta={ck.get('ac_impact_beta')}" if ck.get("ac_impact_enabled") else "disabled"
+            lines.append(
+                f"**Checkpoint:** seeds={ck.get('seeds')}, run_labels_by_seed={ck.get('run_labels_by_seed')}, "
+                f"cache=`{ck.get('cache_file')}` (mtime {ck.get('cache_mtime')}), AC impact: {ac_state}, "
+                f"realistic_execution: {ck.get('realistic_execution', False)}\n"
+            )
 
         if r["val_rows"]:
             lines.append("### Val ranking (all configs)\n")
@@ -732,8 +873,9 @@ def _write_summary(results: List[Dict], output_dir: Path) -> None:
                          f"into `backend/signals/agent.py` for `{ticker.upper()}`.\n")
         lines.append("---\n")
 
-    (output_dir / "backtest_summary.md").write_text("\n".join(lines), encoding="utf-8")
-    print(f"\nSummary written to {output_dir / 'backtest_summary.md'}")
+    out_path = output_dir / summary_filename
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    print(f"\nSummary written to {out_path}")
 
 # ---------------------------------------------------------------------------
 # Entry point
@@ -773,7 +915,55 @@ def main() -> None:
         help="Minimum exit_rate for val config selection (default 0.02). "
              "Lower to 0.005 for NVDA bull-regime where exits are naturally rare.",
     )
+    parser.add_argument(
+        "--model-seed", type=int, default=None,
+        help="Backtest a single model by (--model-run-label, --model-seed) instead of the "
+             "ensemble_config.json-driven ensemble. Requires --model-run-label. Only one "
+             "--ticker is allowed with this mode.",
+    )
+    parser.add_argument(
+        "--model-run-label", type=str, default=None,
+        help="run_label to look up alongside --model-seed in the leaderboard CSV.",
+    )
+    parser.add_argument(
+        "--ac-impact", action=argparse.BooleanOptionalAction, default=True,
+        help="Apply the Almgren-Chriss size-dependent market-impact cost model on top of the "
+             "existing flat spread/slippage/fee friction (default: on -- this tool's whole "
+             "purpose is realistic-friction evaluation). Requires RawVolume+RelATR in the cache; "
+             "use --no-ac-impact to fall back to flat-cost-only evaluation.",
+    )
+    parser.add_argument("--impact-alpha", type=float, default=DEFAULT_IMPACT_ALPHA, help="AC permanent-impact coefficient (uncalibrated placeholder).")
+    parser.add_argument("--impact-beta", type=float, default=DEFAULT_IMPACT_BETA, help="AC temporary-impact coefficient (uncalibrated placeholder).")
+    parser.add_argument("--adv-window", type=int, default=DEFAULT_ADV_WINDOW, help="Trailing bars for the ADV participation-rate denominator.")
+    parser.add_argument("--impact-decay-halflife", type=float, default=DEFAULT_IMPACT_DECAY_HALFLIFE, help="Permanent-impact decay half-life, in bars.")
+    parser.add_argument(
+        "--initial-balance", type=float, default=10_000,
+        help="Eval notional in dollars (default 10_000). Larger values raise the AC "
+             "participation rate (trade shares / ADV), making impact cost material sooner.",
+    )
+    parser.add_argument(
+        "--realistic-execution", action=argparse.BooleanOptionalAction, default=False,
+        help="Run the env on the realistic_execution path (trade on change of intent, realized "
+             "current_weight). Default off = legacy path. In --model-seed mode the leaderboard "
+             "row's realistic_execution value, when recorded, takes precedence.",
+    )
     args = parser.parse_args()
+
+    ac_kwargs = (
+        {
+            "impact_alpha": args.impact_alpha,
+            "impact_beta": args.impact_beta,
+            "adv_window": args.adv_window,
+            "impact_decay_halflife": args.impact_decay_halflife,
+        }
+        if args.ac_impact else None
+    )
+
+    if (args.model_seed is None) != (args.model_run_label is None):
+        raise SystemExit("--model-seed and --model-run-label must be given together")
+    single_model_mode = args.model_seed is not None
+    if single_model_mode and len(args.ticker) != 1:
+        raise SystemExit("--model-seed/--model-run-label only supports a single --ticker")
 
     test_only_config = args.config if (args.test_only and args.config) else None
 
@@ -791,6 +981,19 @@ def main() -> None:
     leaderboard = _remap_model_paths(leaderboard)
     ensemble_cfg = json.loads(ENSEMBLE_CONFIG_PATH.read_text())
 
+    summary_filename = "backtest_summary.md"
+    ensemble_override = None
+    file_label = None
+    obs_kwargs = None
+    if single_model_mode:
+        ticker = args.ticker[0]
+        single_model, use_stationary, include_news, obs_kwargs = _load_single_model_ensemble(
+            lb_path, ticker, args.model_run_label, args.model_seed
+        )
+        ensemble_override = (single_model, use_stationary, include_news)
+        file_label = f"{ticker}_seed{args.model_seed}_{args.model_run_label}"
+        summary_filename = f"backtest_summary_{file_label}.md"
+
     all_results = []
     for ticker in args.ticker:
         result = run_ticker(
@@ -802,10 +1005,17 @@ def main() -> None:
             debug=args.debug,
             voting_method=args.voting_method,
             exit_rate_min=args.exit_rate_min,
+            ensemble_override=ensemble_override,
+            file_label=file_label,
+            obs_kwargs=obs_kwargs,
+            ac_kwargs=ac_kwargs,
+            single_model_run_label=args.model_run_label,
+            initial_balance=args.initial_balance,
+            realistic_execution=args.realistic_execution,
         )
         all_results.append(result)
 
-    _write_summary(all_results, OUTPUT_DIR)
+    _write_summary(all_results, OUTPUT_DIR, summary_filename=summary_filename)
 
     print("\nDone. Output in:", OUTPUT_DIR)
 

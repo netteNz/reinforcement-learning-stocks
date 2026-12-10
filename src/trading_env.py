@@ -1,21 +1,42 @@
+import warnings
+
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
 from collections import deque
 
+from src.market_impact import almgren_chriss_cost, halflife_to_decay_rate, PermanentImpactTracker
+
 
 LEADERBOARD_VERSION = 2
 
 class PositionManager:
-    """Handles portfolio math, fractional/integer scaling, and transaction costs."""
-    def __init__(self, initial_balance, transaction_cost_rate, trade_penalty, spread_bps=0.0, slippage_bps=0.0):
+    """Handles portfolio math, fractional/integer scaling, and transaction costs.
+
+    impact_alpha/impact_beta default to 0.0, which keeps every code path below
+    byte-identical to the pre-AC flat-fee behavior (see test_position_manager_cost.py
+    for the standalone cost-model tests, and test_ac_impact_wiring.py for the
+    zero-vs-nonzero regression check on this class).
+    """
+    def __init__(self, initial_balance, transaction_cost_rate, trade_penalty, spread_bps=0.0, slippage_bps=0.0,
+                 impact_alpha=0.0, impact_beta=0.0, impact_decay_halflife=5.0,
+                 realistic_execution=False, rebalance_band=0.05):
         self.initial_balance = float(initial_balance)
         self.transaction_cost_rate = float(transaction_cost_rate)
         self.trade_penalty = float(trade_penalty)
         self.spread_bps = max(float(spread_bps), 0.0)
         self.slippage_bps = max(float(slippage_bps), 0.0)
+        self.realistic_execution = bool(realistic_execution)
+        self.rebalance_band = max(float(rebalance_band), 0.0)
+        self.impact_alpha = max(float(impact_alpha), 0.0)
+        self.impact_beta = max(float(impact_beta), 0.0)
+        self.impact_enabled = self.impact_alpha > 0.0 or self.impact_beta > 0.0
+        self._impact_tracker = (
+            PermanentImpactTracker(decay_rate=halflife_to_decay_rate(impact_decay_halflife))
+            if self.impact_enabled else None
+        )
         self.reset()
-        
+
     def reset(self):
         self.balance = self.initial_balance
         self.shares_held = 0
@@ -24,70 +45,144 @@ class PositionManager:
         self.current_weight = 0.0
         self.time_in_position = 0
         self.entry_price = 0.0
-        
-    def step(self, target_weight, current_price):
+        # Weight we last actually traded to; realistic_execution re-solves the share count
+        # only when the requested weight departs from this by at least rebalance_band.
+        self._last_target_weight = 0.0
+        if self._impact_tracker is not None:
+            self._impact_tracker.reset()
+
+    def step(self, target_weight, current_price, adv=None, sigma=None):
         target_weight = float(np.clip(target_weight, -1.0, 1.0))
-        
+
         # Debounce: Do not incur fees for micro-adjustments smaller than 5% portfolio shift
         if abs(target_weight - self.current_weight) < 0.05:
             target_weight = self.current_weight
-            
+
+        # Permanent impact from prior trades persists and decays each bar, shifting the
+        # reference price used for this bar's sizing/valuation/execution regardless of
+        # whether a trade happens now.
+        if self.impact_enabled:
+            self._impact_tracker.decay()
+            effective_price = current_price * (1.0 + self._impact_tracker.offset)
+        else:
+            effective_price = current_price
+
         target_value = target_weight * self.net_worth
-        target_shares = int(target_value // current_price)
+
+        if self.realistic_execution:
+            # Trade on a change of INTENT, not on price drift.
+            #
+            # The legacy path re-solves floor(net_worth / price) every bar. Because
+            # target_value is marked at the PREVIOUS bar's net_worth while effective_price is
+            # the CURRENT bar's, any price move that crosses an integer share boundary yields
+            # delta_shares != 0 -- a real, costed trade from an agent whose action never
+            # changed. Measured on AMD's test split with the action pinned to long:
+            # 115/439 bars at $1k, 377/439 at $10k, costing ~3.3-3.6% of capital to stand still.
+            #
+            # For a single asset, holding shares constant already maintains the position;
+            # re-solving merely chases residual cash. So re-solve only when the requested
+            # weight moves at least rebalance_band from the weight we last actually traded to.
+            if abs(target_weight - self._last_target_weight) < self.rebalance_band:
+                target_shares = self.shares_held
+            else:
+                target_shares = int(target_value // effective_price)
+                # Advance the anchor only when the re-solve actually moves shares. If the
+                # request floors to the current share count (e.g. a capped step worth less
+                # than one share), recording it anyway would park the agent inside the
+                # band at that request forever and it would never enter once affordable.
+                if target_shares != self.shares_held:
+                    self._last_target_weight = target_weight
+        else:
+            target_shares = int(target_value // effective_price)
+
         delta_shares = target_shares - self.shares_held
-        
+
         trade_executed = delta_shares != 0
+        # Distinguishes a policy-driven position change from a same-side drift rebalance.
+        # The cooldown counter keys off this, not off trade_executed -- otherwise forced
+        # rebalances re-arm min_hold_bars faster than it can expire and livelock the agent.
+        position_changed = trade_executed and (
+            self.shares_held == 0 or target_shares == 0 or (self.shares_held > 0) != (target_shares > 0)
+        )
         fee = 0.0
-        execution_price = current_price
+        execution_price = effective_price
         gross_value = 0.0
-        
+
         trade_penalty_paid = 0.0
+        permanent_impact_cost = 0.0
+        temporary_impact_cost = 0.0
+        price_impact_cost = 0.0
 
         if trade_executed:
             side = 1.0 if delta_shares > 0 else -1.0
             spread_component = (self.spread_bps * 1e-4) * 0.5
             slippage_component = self.slippage_bps * 1e-4
             impact = spread_component + slippage_component
-            execution_price = max(current_price * (1.0 + (side * impact)), 1e-8)
+
+            if self.impact_enabled and adv is not None and adv > 0:
+                ac_cost = almgren_chriss_cost(
+                    trade_shares=delta_shares, price=effective_price, adv=adv, sigma=(sigma or 0.0),
+                    alpha=self.impact_alpha, beta=self.impact_beta, epsilon=0.0,
+                )
+                notional_est = abs(delta_shares) * effective_price
+                if notional_est > 0:
+                    impact += (ac_cost.permanent_impact + ac_cost.temporary_impact) / notional_est
+                    self._impact_tracker.apply(side * (ac_cost.permanent_impact / notional_est))
+                permanent_impact_cost = ac_cost.permanent_impact
+                temporary_impact_cost = ac_cost.temporary_impact
+
+            execution_price = max(effective_price * (1.0 + (side * impact)), 1e-8)
 
             gross_value = abs(delta_shares) * execution_price
             fee = gross_value * self.transaction_cost_rate
-            
+            price_impact_cost = abs(gross_value - abs(delta_shares) * effective_price)
+
             self.balance -= (delta_shares * execution_price) + fee
             self.shares_held = target_shares
-            
+
             if self.trade_penalty > 0:
                 trade_penalty_paid = float(self.trade_penalty)
                 self.balance -= trade_penalty_paid
-                
+
             if target_weight != 0 and self.current_weight == 0:
-                self.entry_price = current_price
+                self.entry_price = effective_price
                 self.time_in_position = 0
-                
+
+        prev_net_worth = self.net_worth
+        # Net worth is cash balance + market value of shares
+        self.net_worth = self.balance + (self.shares_held * effective_price)
+        self.peak_net_worth = max(self.peak_net_worth, self.net_worth)
+
         if self.shares_held == 0:
             self.current_weight = 0.0
             self.entry_price = 0.0
             self.time_in_position = 0
         else:
-            # Update current_weight based on the actual target weight chosen
-            self.current_weight = target_weight
+            if self.realistic_execution:
+                # Realized exposure, not requested intent. Integer-share truncation means the
+                # two diverge (measured mean -0.069, max 0.097 at $1k), and current_weight
+                # feeds reward attribution, the turnover penalty, action masking, the delta
+                # cap, and the observation -- so intent-as-state propagates that error everywhere.
+                self.current_weight = (self.shares_held * effective_price) / max(self.net_worth, 1e-8)
+            else:
+                # Legacy: record the requested target weight.
+                self.current_weight = target_weight
             self.time_in_position += 1
-            
-        prev_net_worth = self.net_worth
-        # Net worth is cash balance + market value of shares
-        self.net_worth = self.balance + (self.shares_held * current_price)
-        self.peak_net_worth = max(self.peak_net_worth, self.net_worth)
-        
+
         portfolio_return = (self.net_worth / max(prev_net_worth, 1e-8)) - 1.0
         drawdown = (self.peak_net_worth - self.net_worth) / max(self.peak_net_worth, 1e-8)
-        
+
         # unrealized_pnl_pct for the observation state
         unrealized_pnl_pct = 0.0
         if self.entry_price > 0:
-            ratio = current_price / self.entry_price
+            ratio = effective_price / self.entry_price
             unrealized_pnl_pct = ratio - 1.0 if self.shares_held > 0 else 1.0 - ratio
-            
-        return trade_executed, portfolio_return, drawdown, unrealized_pnl_pct, execution_price, fee, trade_penalty_paid, gross_value
+
+        return (
+            trade_executed, portfolio_return, drawdown, unrealized_pnl_pct, execution_price, fee,
+            trade_penalty_paid, gross_value, permanent_impact_cost, temporary_impact_cost, price_impact_cost,
+            position_changed,
+        )
 
 
 class RewardEvaluator:
@@ -222,6 +317,12 @@ class TradingEnv(gym.Env):
         random_start=False,
         min_hold_bars=0,
         use_cooldown_obs=False,
+        impact_alpha=0.0,
+        impact_beta=0.0,
+        adv_window=20,
+        impact_decay_halflife=5.0,
+        realistic_execution=False,
+        rebalance_band=0.05,
     ):
         super(TradingEnv, self).__init__()
         self.df = df
@@ -239,10 +340,20 @@ class TradingEnv(gym.Env):
         self.max_weight_delta_per_step = float(max_weight_delta_per_step)
         self.min_hold_bars = int(min_hold_bars)
         self.use_cooldown_obs = bool(use_cooldown_obs)
+        self.realistic_execution = bool(realistic_execution)
         if self.max_weight_delta_per_step < 0.0:
             raise ValueError("max_weight_delta_per_step must be >= 0.0")
         if self.max_weight_delta_per_step > 2.0:
             raise ValueError("max_weight_delta_per_step must be <= 2.0")
+        # Deadlock guard: the 5% weight debounce in PositionManager.step erases any capped
+        # request within 0.05 of current_weight, so a cap in (0, 0.05) silently trains a
+        # permanently-flat agent rather than a slower one.
+        if 0.0 < self.max_weight_delta_per_step < 0.05:
+            raise ValueError(
+                f"max_weight_delta_per_step={self.max_weight_delta_per_step} is in the dead zone (0, 0.05): "
+                "the 5% debounce erases every capped request, producing an agent that can never open a "
+                "position. Use 0.0 to disable the cap, or a value >= 0.05."
+            )
         if self.min_hold_bars < 0:
             raise ValueError("min_hold_bars must be >= 0")
         if self.execution_mode not in {"same_bar", "next_bar"}:
@@ -252,6 +363,44 @@ class TradingEnv(gym.Env):
         # Initialized to min_hold_bars so bar 0 is freely tradeable.
         self.bars_since_last_trade = self.min_hold_bars
 
+        # AC market-impact cost model: opt-in via impact_alpha/impact_beta (default 0.0,
+        # fully backward compatible). When enabled, both RawVolume (for the ADV
+        # participation-rate denominator) and RelATR (for sigma) must be present in df --
+        # fail loudly here rather than silently feeding NaN/zero impact downstream.
+        self._impact_enabled = float(impact_alpha) > 0.0 or float(impact_beta) > 0.0
+        if self._impact_enabled:
+            if "RawVolume" not in self.df.columns:
+                raise ValueError(
+                    "impact_alpha/impact_beta > 0 requires a 'RawVolume' column in df "
+                    "(participation-rate denominator) -- rebuild the cache via refresh_ticker_caches.py"
+                )
+            if "RelATR" not in self.df.columns:
+                raise ValueError(
+                    "impact_alpha/impact_beta > 0 requires a 'RelATR' column in df (sigma source)"
+                )
+            # Trailing ADV ending at T-1: bar T's own volume isn't known at execution time
+            # under next_bar execution, so using it would reintroduce look-ahead.
+            self._adv_series = self.df["RawVolume"].rolling(int(adv_window), min_periods=1).mean().shift(1)
+        else:
+            self._adv_series = None
+
+        # Affordability guard: a cap smaller than one share's weight can never buy anything,
+        # so current_weight snaps back to 0 each bar and the agent is permanently flat.
+        # Warn rather than raise -- price varies across the episode, so this is a heuristic
+        # on the opening bar, not a hard invariant.
+        if self.max_weight_delta_per_step > 0.0 and len(self.df) > 0:
+            _first_price = float(self.df.loc[0, self.price_column])
+            _one_share_w = _first_price / max(float(initial_balance), 1e-8)
+            if self.max_weight_delta_per_step < _one_share_w:
+                warnings.warn(
+                    f"max_weight_delta_per_step={self.max_weight_delta_per_step} is below the weight of a "
+                    f"single share ({_one_share_w:.3f} at price {_first_price:.2f} / balance {initial_balance}). "
+                    "The agent cannot afford one share per step and will likely stay flat for the whole episode. "
+                    f"Use a cap >= {_one_share_w:.3f} or raise initial_balance.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+
         # OOP Subsystems
         self.pm = PositionManager(
             initial_balance,
@@ -259,6 +408,11 @@ class TradingEnv(gym.Env):
             trade_penalty,
             spread_bps=spread_bps,
             slippage_bps=slippage_bps,
+            impact_alpha=impact_alpha,
+            impact_beta=impact_beta,
+            impact_decay_halflife=impact_decay_halflife,
+            realistic_execution=realistic_execution,
+            rebalance_band=rebalance_band,
         )
         self.re = RewardEvaluator(
             reward_mode, rolling_reward_window, reward_epsilon,
@@ -446,13 +600,32 @@ class TradingEnv(gym.Env):
         realized_return = (current_price / prev_price) - 1.0 if self.current_step > 0 else 0.0
         
         # Execute trade via Position Manager
-        trade_executed, portfolio_return, drawdown, unrealized_pnl, execution_price, execution_fee, trade_penalty_paid, execution_notional = self.pm.step(
+        adv = None
+        sigma = None
+        if self._impact_enabled:
+            adv_val = self._adv_series.iloc[self.current_step]
+            adv = 0.0 if np.isnan(adv_val) else float(adv_val)
+            sigma_val = self.df.loc[self.current_step, "RelATR"]
+            sigma = 0.0 if np.isnan(sigma_val) else float(sigma_val)
+
+        (
+            trade_executed, portfolio_return, drawdown, unrealized_pnl, execution_price, execution_fee,
+            trade_penalty_paid, execution_notional, execution_permanent_impact, execution_temporary_impact,
+            execution_price_impact_cost, position_changed,
+        ) = self.pm.step(
             execution_target_weight,
             current_price,
+            adv=adv,
+            sigma=sigma,
         )
 
-        # Update cooldown counter: reset on any executed trade, increment otherwise.
-        if trade_executed:
+        # Update cooldown counter: reset on a position change, increment otherwise.
+        # Under realistic_execution the counter keys off position_changed rather than
+        # trade_executed: same-side drift rebalances would otherwise re-arm min_hold_bars
+        # faster than it expires, livelocking the policy (measured at $10k/min_hold_bars=5,
+        # the agent never exited across 249 bars while 161 forced trades still executed).
+        _trade_marker = position_changed if self.realistic_execution else trade_executed
+        if _trade_marker:
             self.bars_since_last_trade = 0
         else:
             self.bars_since_last_trade = min(self.bars_since_last_trade + 1, self.min_hold_bars)
@@ -463,7 +636,12 @@ class TradingEnv(gym.Env):
         weight_change = float(self.pm.current_weight - pre_trade_weight)
 
         if self.reward_ignore_transaction_cost:
-            ignored_cost = float(execution_fee + trade_penalty_paid)
+            # Neutralizes ALL cost reflected in this bar's return: explicit fee/penalty plus
+            # any price-embedded cost (spread, slippage, and -- when enabled -- AC permanent/
+            # temporary impact). Fixed alongside the AC wiring: previously only fee+penalty
+            # were added back, so a nonzero spread_bps/slippage_bps already went un-neutralized
+            # by this flag; that gap would otherwise have widened silently under AC.
+            ignored_cost = float(execution_fee + trade_penalty_paid + execution_price_impact_cost)
             cost_ratio = ignored_cost / max(prev_net_worth, 1e-8)
             reward_portfolio_return = float(portfolio_return + cost_ratio)
         else:
@@ -523,6 +701,10 @@ class TradingEnv(gym.Env):
             "execution_fee": execution_fee,
             "execution_trade_penalty": trade_penalty_paid,
             "execution_notional": execution_notional,
+            "execution_permanent_impact": execution_permanent_impact,
+            "execution_temporary_impact": execution_temporary_impact,
+            "execution_price_impact_cost": execution_price_impact_cost,
+            "execution_position_changed": int(position_changed),
         }
 
         return self._get_obs(unrealized_pnl), reward, terminated, truncated, info
