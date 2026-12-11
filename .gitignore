@@ -58,3 +58,6 @@ reports/sanity_scan_report.json
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# Wide feature test: downloaded Yahoo cache
+data/universe/
