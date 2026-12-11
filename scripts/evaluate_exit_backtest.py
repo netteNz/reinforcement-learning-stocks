@@ -7,9 +7,12 @@ Loads val and test results from data/audit/exit_backtest/, ranks configs,
 compares against baseline signal-only metrics, and identifies candidates
 that pass operationally relevant gates.
 
+The baseline is the stock's own buy-and-hold on the test split, computed through
+TradingEnv (src.baselines.buy_and_hold_metrics), not a hardcoded number.
+
 Gates for exit rules (adjusted from retrain gates):
-  1. Test Sharpe >= baseline (e.g., NVDA 1.828)
-  2. Max Drawdown > baseline (e.g., NVDA -0.0569)
+  1. Test Sharpe >= baseline
+  2. Max Drawdown > baseline (less negative)
   3. Exit Rate in [0.02, 0.15] (operationally feasible)
   4. Avg Hold >= 5 bars (to avoid over-churning)
   5. Test Cumulative Return >= baseline * 0.95 (accept minor regression)
@@ -30,22 +33,22 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 
-# Baseline signal-only metrics (from audit results, no exit rules)
-BASELINES = {
-    "nvda": {
-        "sharpe": 1.828,
-        "max_drawdown": -0.0569,
-        "cumulative_return": 0.2725,
-        "exit_rate": 0.0,
-    },
-    "amd": {
-        "sharpe": 1.995,
-        "max_drawdown": -0.0565,
-        "cumulative_return": 0.4469,
-        "exit_rate": 0.0703,
-    },
-}
+from src.baselines import buy_and_hold_metrics  # noqa: E402
+from backtest_exit_rules import _load_data, _split  # noqa: E402
+
+
+def _buy_and_hold_baseline(ticker: str, initial_balance: float) -> dict:
+    """Buy-and-hold on the ticker's test split; exit_rate is 0 by construction.
+
+    Every cache carries the same RawClose, so the stationary file (raw fallback inside
+    _load_data) gives the same test-split prices the backtest used.
+    """
+    df = _load_data(ticker, use_stationary=True, include_news=False)
+    _, test_df = _split(df)
+    return buy_and_hold_metrics(test_df, initial_balance=initial_balance)
 
 # Gates for exit strategies
 GATES = [
@@ -151,14 +154,12 @@ def main():
     parser.add_argument("--ticker", required=True, help="Ticker (e.g. nvda, amd)")
     parser.add_argument("--compare-baseline", action="store_true",
                         help="Show detailed baseline comparison")
+    parser.add_argument("--initial-balance", type=float, default=10_000,
+                        help="Balance the backtest ran at; buy-and-hold is computed at the same balance.")
     args = parser.parse_args()
-    
+
     ticker = args.ticker.lower()
-    if ticker not in BASELINES:
-        print(f"ERROR: Ticker '{ticker}' not in BASELINES")
-        sys.exit(1)
-    
-    baseline = BASELINES[ticker]
+    baseline = _buy_and_hold_baseline(ticker, args.initial_balance)
     
     # Load results
     val_df = _load_val_results(ticker)
@@ -175,7 +176,7 @@ def main():
     print(f"\n{'='*80}")
     print(f"  EXIT RULE EVALUATION  —  {ticker.upper()}")
     print(f"{'='*80}")
-    print(f"  Baseline (signal-only, no exit rules):")
+    print(f"  Baseline (buy-and-hold, test split, ${args.initial_balance:,.0f}):")
     print(f"    Sharpe:     {baseline['sharpe']:.3f}")
     print(f"    Max DD:     {baseline['max_drawdown']:.4f}")
     print(f"    Cum Ret:    {baseline['cumulative_return']:.4f}")
@@ -286,12 +287,12 @@ def main():
     
     # ---- Comparison table -----------------------------------------------
     print(f"\n{'='*80}")
-    print(f"  SIGNAL-ONLY vs WITH-EXIT COMPARISON")
+    print(f"  BUY-AND-HOLD vs WITH-EXIT COMPARISON")
     print(f"{'='*80}\n")
-    
+
     comp_data = {
         "Metric": ["Sharpe", "Max Drawdown", "Cum Return", "Exit Rate", "Avg Hold"],
-        "Signal-Only (Baseline)": [
+        "Buy-and-hold (Baseline)": [
             f"{baseline['sharpe']:.3f}",
             f"{baseline['max_drawdown']:.4f}",
             f"{baseline['cumulative_return']:.4f}",

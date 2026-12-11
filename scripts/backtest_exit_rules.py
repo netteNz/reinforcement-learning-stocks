@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 warnings.filterwarnings("ignore")
 
+from src.baselines import buy_and_hold_metrics, performance_metrics
 from src.ensemble import SparseEnsemble
 from src.exit_manager import ExitManager
 from src.trading_env import TradingEnv
@@ -72,38 +73,8 @@ RAW_MARKET_COLS = [
     "RelATR", "BB_Width", "BB_Upper_Dist", "BB_Lower_Dist",
 ]
 
-# Binary PPO ensemble baselines (no-exit, test split, May 2026).
-# These replace the stale SAC-era values. Re-run with --config no_exit --test-only
-# if the leaderboard or ensemble_config changes.
-BASELINES: Dict[str, Dict[str, float]] = {
-    "nvda": {
-        # Captured 2026-05-18
-        "sharpe": 0.301,
-        "max_drawdown": -0.161,
-        "cumulative_return": 0.066,
-        "exit_rate": 0.0,
-        "avg_hold_bars": 1.2,
-        "win_rate": 0.561,
-    },
-    "amd": {
-        # Captured 2026-05-18
-        "sharpe": 0.986,
-        "max_drawdown": -0.555,
-        "cumulative_return": 0.835,
-        "exit_rate": 0.0,
-        "avg_hold_bars": 3.6,
-        "win_rate": 0.488,
-    },
-    "mu": {
-        # Captured 2026-05-18
-        "sharpe": 1.270,
-        "max_drawdown": -0.470,
-        "cumulative_return": 1.396,
-        "exit_rate": 0.0,
-        "avg_hold_bars": 2.6,
-        "win_rate": 0.576,
-    },
-}
+# The yardstick is the stock's own buy-and-hold on the test split, computed per run by
+# src.baselines.buy_and_hold_metrics (hardcoded May 2026 baselines were removed).
 
 CONFIGS: List[Dict[str, Any]] = [
     {"name": "no_exit",          "rule": None,             "params": {}},
@@ -539,22 +510,10 @@ def _compute_metrics(
     df: pd.DataFrame,
     price_col: str,
 ) -> Dict[str, float]:
-    cum_return = float((net_worths[-1] / max(net_worths[0], 1e-8)) - 1.0)
-
-    returns = np.diff(net_worths) / np.maximum(net_worths[:-1], 1e-8)
-    if len(returns) > 1 and np.std(returns) > 1e-10:
-        sharpe = float(np.mean(returns) / np.std(returns)) * np.sqrt(BARS_PER_YEAR)
-    else:
-        sharpe = 0.0
-
-    # Max drawdown (negative value convention)
-    peak = net_worths[0]
-    max_dd = 0.0
-    for nw in net_worths:
-        peak = max(peak, nw)
-        dd = (peak - nw) / max(peak, 1e-8)
-        max_dd = max(max_dd, dd)
-    max_drawdown = -max_dd
+    perf = performance_metrics(net_worths)
+    cum_return = perf["cumulative_return"]
+    sharpe = perf["sharpe"]
+    max_drawdown = perf["max_drawdown"]
 
     # Buy-hold return over same period (proxy for alpha vs benchmark)
     try:
@@ -604,39 +563,32 @@ def _print_table(rows: List[Dict], title: str = "") -> None:
         print(f"{name:<22} {sharpe:>7.3f} {mdd:>9.3f} {cr:>9.3f} {er:>7.3f} {avgh:>6.1f} {tc:>7d} {wr:>6.3f}")
 
 
-def _check_criteria(ticker: str, test_metrics: Dict, config_name: str) -> List[str]:
+def _check_criteria(ticker: str, test_metrics: Dict, config_name: str, baseline: Dict[str, float]) -> List[str]:
     """Return list of pass/fail strings for each success criterion.
 
-    Criteria are now relative to the Binary PPO no-exit baseline for the same
-    ticker / test split.  This replaces the stale SAC-era absolute thresholds.
+    `baseline` is the stock's buy-and-hold on the same test split and balance
+    (src.baselines.buy_and_hold_metrics). There is no win-rate gate: buy-and-hold
+    is a single trade, so its win rate says nothing.
     """
     results = []
     m = test_metrics
-    baseline = BASELINES.get(ticker, {})
 
-    # Gate: Sharpe must improve on the no-exit baseline
-    b_sharpe = baseline.get("sharpe")
-    if b_sharpe is not None:
-        delta = m["sharpe"] - b_sharpe
-        results.append(
-            f"Sharpe > no_exit baseline ({b_sharpe:.3f}): "
-            f"{'PASS' if m['sharpe'] > b_sharpe else 'FAIL'} "
-            f"(actual={m['sharpe']:.3f}, delta={delta:+.3f})"
-        )
-    else:
-        results.append(f"Sharpe baseline TBD — run no_exit --test-only first")
+    b_sharpe = baseline["sharpe"]
+    delta = m["sharpe"] - b_sharpe
+    results.append(
+        f"Sharpe > buy-and-hold ({b_sharpe:.3f}): "
+        f"{'PASS' if m['sharpe'] > b_sharpe else 'FAIL'} "
+        f"(actual={m['sharpe']:.3f}, delta={delta:+.3f})"
+    )
 
-    # Gate: Drawdown must not worsen by more than 2 pp
-    b_dd = baseline.get("max_drawdown")
-    if b_dd is not None:
-        dd_ok = m["max_drawdown"] >= (b_dd - 0.02)
-        results.append(
-            f"MaxDD no worse than baseline-2pp ({b_dd - 0.02:.3f}): "
-            f"{'PASS' if dd_ok else 'FAIL'} "
-            f"(actual={m['max_drawdown']:.3f})"
-        )
-    else:
-        results.append(f"MaxDD baseline TBD")
+    # Drawdown may be at most 2 pp worse than holding
+    b_dd = baseline["max_drawdown"]
+    dd_ok = m["max_drawdown"] >= (b_dd - 0.02)
+    results.append(
+        f"MaxDD no worse than buy-and-hold-2pp ({b_dd - 0.02:.3f}): "
+        f"{'PASS' if dd_ok else 'FAIL'} "
+        f"(actual={m['max_drawdown']:.3f})"
+    )
 
     # Gate: exit_rate must be meaningful (rule is actually firing)
     er = m["exit_rate"]
@@ -645,15 +597,6 @@ def _check_criteria(ticker: str, test_metrics: Dict, config_name: str) -> List[s
         f"{'PASS' if 0.02 <= er <= 0.15 else 'FAIL'} "
         f"(actual={er:.3f})"
     )
-
-    # Gate: win_rate must not regress vs baseline
-    b_wr = baseline.get("win_rate")
-    if b_wr is not None:
-        results.append(
-            f"win_rate >= no_exit ({b_wr:.3f}):  "
-            f"{'PASS' if m['win_rate'] >= b_wr else 'FAIL'} "
-            f"(actual={m['win_rate']:.3f})"
-        )
 
     return results
 
@@ -790,7 +733,17 @@ def run_ticker(
 
     _print_table([test_row], title=f"Test result ({ticker.upper()}) — {best_cfg_name}:")
 
-    criteria = _check_criteria(ticker, test_metrics, best_cfg_name)
+    # Two separate questions: did the exit rule help the model (vs its own no_exit run),
+    # and does the model beat holding the stock (vs buy-and-hold)? Neither run feeds selection.
+    if best_cfg_name == "no_exit":
+        no_exit_test = dict(test_metrics)
+    else:
+        no_exit_test = _run_one_config(ensemble, method, None, test_df, market_cols, obs_kwargs=obs_kwargs, ac_kwargs=ac_kwargs, initial_balance=initial_balance, realistic_execution=realistic_execution)
+    buy_hold = buy_and_hold_metrics(test_df, initial_balance=initial_balance)
+    _print_table([{"name": "model no_exit", **no_exit_test}, {"name": "buy_and_hold", **buy_hold, "avg_hold_bars": 0.0, "win_rate": 0.0}],
+                 title=f"Reference rows ({ticker.upper()}, test):")
+
+    criteria = _check_criteria(ticker, test_metrics, best_cfg_name, buy_hold)
     print(f"\n  Success criteria ({ticker.upper()}):")
     for line in criteria:
         print(f"    {line}")
@@ -800,6 +753,8 @@ def run_ticker(
         "best_config": best_cfg_name,
         "val_rows": val_rows,
         "test_metrics": test_metrics,
+        "no_exit_test": no_exit_test,
+        "buy_and_hold": buy_hold,
         "criteria": criteria,
         "exit_rate_min": exit_rate_min,
         "checkpoint": checkpoint_tag,
@@ -816,7 +771,8 @@ def _write_summary(results: List[Dict], output_dir: Path, summary_filename: str 
         ticker = r["ticker"]
         best = r["best_config"]
         tm = r["test_metrics"]
-        baseline = BASELINES.get(ticker, {})
+        baseline = r["buy_and_hold"]
+        no_exit = r["no_exit_test"]
 
         lines.append(f"## {ticker.upper()}\n")
 
@@ -848,15 +804,21 @@ def _write_summary(results: List[Dict], output_dir: Path, summary_filename: str 
         lines.append(f"**Rationale:** Highest val Sharpe with exit_rate in [{erm:.3f}, 0.15].\n")
 
         lines.append("### Test split results\n")
-        lines.append("| Metric | Baseline | Best Config |")
-        lines.append("|--------|----------|-------------|")
+        lines.append(
+            f"Buy-and-hold: the stock held from the first fill, realistic execution path, same flat costs, "
+            f"no market impact, ${baseline.get('initial_balance', 0):,.0f} start. "
+            "Model no_exit vs best config answers \"did the exit rule help the model\"; "
+            "buy-and-hold vs best config answers \"does the model beat holding\".\n"
+        )
+        lines.append(f"| Metric | Buy-and-hold | Model no_exit | Best config (`{best}`) |")
+        lines.append("|--------|--------------|---------------|-------------|")
         for key in ["sharpe", "max_drawdown", "cumulative_return", "exit_rate",
                     "avg_hold_bars", "trade_count", "win_rate"]:
-            bval = baseline.get(key, "—")
-            tval = tm.get(key, "—")
-            bval_str = f"{bval:.3f}" if isinstance(bval, float) else str(bval)
-            tval_str = f"{tval:.3f}" if isinstance(tval, float) else str(tval)
-            lines.append(f"| {key} | {bval_str} | {tval_str} |")
+            vals = []
+            for src in (baseline, no_exit, tm):
+                v = src.get(key, "—")
+                vals.append(f"{v:.3f}" if isinstance(v, float) else str(v))
+            lines.append(f"| {key} | {' | '.join(vals)} |")
         lines.append("")
 
         lines.append("### Success criteria\n")
@@ -867,7 +829,11 @@ def _write_summary(results: List[Dict], output_dir: Path, summary_filename: str 
 
         # Phase 3 recommendation
         cfg_obj = next((c for c in CONFIGS if c["name"] == best), None)
-        if cfg_obj and cfg_obj["rule"]:
+        all_pass = all("FAIL" not in crit for crit in r["criteria"])
+        if cfg_obj and cfg_obj["rule"] and not all_pass:
+            lines.append("### Phase 3 recommendation\n")
+            lines.append(f"None: `{best}` fails at least one criterion above, so it is not wired for `{ticker.upper()}`.\n")
+        elif cfg_obj and cfg_obj["rule"]:
             lines.append(f"### Phase 3 recommendation\n")
             lines.append(f"Wire `ExitManager(rule='{cfg_obj['rule']}', params={cfg_obj['params']})` "
                          f"into `backend/signals/agent.py` for `{ticker.upper()}`.\n")
