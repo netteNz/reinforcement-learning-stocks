@@ -1,7 +1,7 @@
 # Claude Instructions for RL Stocks Trading Bot
 
 **Project:** Reinforcement Learning Trading Bot (Multi-seed SAC/PPO Ensemble)  
-**Last Updated:** 2026-07-04  
+**Last Updated:** 2026-12-26  
 **Python Environment:** `.venv/` (use `.venv/Scripts/python` on Windows, `.venv/bin/python3` on macOS/Linux)
 
 ---
@@ -15,7 +15,12 @@ A sophisticated **multi-seed RL ensemble trading system** that generates buy/sel
 - **6-gate promotion framework** for model quality validation
 - **Exit manager** for position management rules
 
-**Current Status:** 3 tickers promoted (NVDA, AMD, MU). Infrastructure ready for MaskablePPO + action masking. Exit signal layer being wired to web dashboard.
+**Current Status (2026-12-26):**
+- **0 tickers are `production_ready: true`** in `staging/models/ensemble_config.json` (NVDA, AMD, MU, AMZN, GOOGL are `false`; AAPL is `"monitor"`).
+- **Single-stock PPO training and daily price-signal search are CLOSED** after Stages 1–3 (`sessions/session-2026-12-10-s1-s3-conclusions.md`).
+- **Equity market-timing (200-day SMA trend rule, `halfway` buy-back rule, recovery rules) is PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`).
+- **Current focus:** Track A personal portfolio allocation (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`).
+- **`EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready`:** raises `RuntimeError` for `production_ready: false` (or unset/`null`) unless `allow_unvalidated=True` is explicitly passed for offline diagnostics.
 
 ---
 
@@ -127,19 +132,18 @@ scripts/
 
 ## Critical Concepts
 
-### Promoted Tickers (Phase 2B — Binary PPO)
+### Ticker Promotion Status (2026-12-26 — supersedes earlier tables)
 
-| Ticker | Status | Seeds | Min Hold | Trade Rate | Sharpe | Alpha |
-|--------|--------|-------|----------|-----------|--------|-------|
-| **NVDA** | ✅ Promoted | [3, 13, 7, 42] | 1 bar | 48–62% | 2.03 | +0.11–+0.52 |
-| **AMD** | ✅ Promoted | [13] | 3 bars | 42.9% | 2.01 | +0.28 |
-| **MU** | ✅ Promoted | [3, 7, 42] | 1 bar | 95.6% ⚠️ | 1.77 | +3.07 |
+| Ticker | `production_ready` | Basis |
+|--------|--------------------|-------|
+| **NVDA** | `false` | Stage 1 review (`NOT VALIDATED`, 2026-12-10): old-path Sharpe inflated by blocked entries; always-long scores 1.461 vs 0.744 buy-and-hold. |
+| **AMD** | `false` | Un-promoted 2026-07-06: policy collapsed to cash (`test_trade_rate = 0.0`). |
+| **MU** | `false` | Stage 1 review (`DEMOTE`, 2026-12-10): long 99.1% of bars, Sharpe 1.988 vs 2.073 buy-and-hold. |
+| **AMZN** | `false` | Un-promoted 2026-12-26: orphaned `run_label` (`sweep_amzn_stage1_v2`, 0 leaderboard rows); previously `DEFERRED`. |
+| **GOOGL** | `false` | Un-promoted 2026-12-26: orphaned `run_label` (`googl_ppo_pilot`, 0 leaderboard rows); previously `DEFERRED`. |
+| **AAPL** | `"monitor"` | Borderline marginal alpha (not `true`). |
 
-**Key Findings:**
-- Min-hold constraint is **ticker-specific**. NVDA requires `min_hold_bars=1`; AMD/MU work at 3.
-- Feature space (raw vs stationary) is **per-ticker** in `ensemble_config.json`.
-- NVDA uses raw 10-feature space; AMD/MU use stationary 27-feature space.
-- Binary PPO + discrete action masking is the "gold standard" for these mega-caps.
+Single-stock Binary PPO training and daily price-signal search are **closed**; see `sessions/session-2026-12-10-s1-s3-conclusions.md` and `data/audit/promotion_review/summary.md`. Historical note: min-hold and feature-space settings remain per-ticker in `staging/models/ensemble_config.json`.
 
 ### Ensemble Configuration (staging/models/ensemble_config.json)
 
@@ -300,21 +304,9 @@ pytest tests/ -v
 
 ---
 
-## Exit Signal Phase 3 (In Progress)
+## Exit Signal Phase 3 (Archived / Closed)
 
-**Decision (current):**
-- **NVDA:** `no_exit` by default
-- **AMD:** `trailing_5pct`
-- **MU:** `trailing_3pct`
-
-**Next Steps:**
-1. Lock signal contract: `{date, action, confidence, exit_fired, exit_rule}`
-2. Implement `/api/signals/:symbol` endpoint in web dashboard backend
-3. Wire exit overlays in `TradingChart.jsx`
-4. Add `ExitControls.jsx` for rule selection
-5. End-to-end validation (backend + frontend)
-
-See `PROJECT_STATE.md` Section 9 for detailed acceptance criteria.
+Exit signal backtests lost to computed buy-and-hold on NVDA, AMD, and MU (see `sessions/session-2026-12-10-s1-s3-conclusions.md`), and `scripts/backtest_exit_rules.py` has known feature-layout mismatches for NVDA/MU. This track is **archived**; do not wire these models into live trading without a new validated strategy. See `PROJECT_STATE.md` top addendum for current status.
 
 ---
 
