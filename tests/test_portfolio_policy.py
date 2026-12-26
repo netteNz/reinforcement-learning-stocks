@@ -104,10 +104,23 @@ def test_asset_location_tax_ordering_and_zero_tax_identity() -> None:
     # Trad equivalence theorem: when withdrawal tax == 24%, Trad equiv matches Roth
     assert by_name["located_trad_bonds"] == pytest.approx(by_name["located_roth_bonds"], abs=1e-6)
 
-    # Zero tax: identical assets yield identical CAGR across location variants
+    # Zero tax: identical assets yield identical CAGR across location variants and match pre-tax CAGR
     res_zero = compare_asset_location(us, bond, bond, stock_weight=0.70, tax_adv_share=0.30, ord_rate=0.0, lt_rate=0.0)
     cagrs = res_zero["cagr_after_tax_equiv"].to_numpy()
     assert np.allclose(cagrs, cagrs[0], atol=1e-9)
+    assert np.allclose(res_zero["cagr_pretax"].to_numpy(), cagrs, atol=1e-9)
+
+
+def test_trad_pretax_cagr_normalized_by_gross_initial_balance() -> None:
+    # Identical pure-price assets (0 dividends -> zero annual tax drag): Trad gross pre-tax CAGR must match Roth.
+    pure_px = _synth_daily("2010-01-04", 1000, 0.0003, 0.0)
+    res = compare_asset_location(
+        pure_px, pure_px, pure_px,
+        stock_weight=0.70, tax_adv_share=0.50, ord_rate=0.24, lt_rate=0.15, cost_bps=0.0,
+    )
+    by_name = res.set_index("strategy")["cagr_pretax"]
+    assert by_name["located_trad_bonds"] == pytest.approx(by_name["located_roth_bonds"], abs=1e-9)
+    assert by_name["located_trad_bonds"] == pytest.approx(by_name["naive_taxable_bnd"], abs=1e-9)
 
 
 def test_international_tail_basket_reduces_worst_case() -> None:

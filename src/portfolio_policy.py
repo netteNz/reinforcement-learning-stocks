@@ -638,8 +638,10 @@ def _sim_two_account(
     years = (idx[-1] - idx[0]).days / DAYS_PER_YEAR
 
     cagr_after_tax = float(final_net ** (1.0 / years) - 1.0)
+    # Normalize gross pre-tax ending value by gross starting capital (Trad holds 1/adv_keep gross per after-tax dollar).
+    initial_pretax = (1.0 - tax_adv_share) + tax_adv_share / adv_keep
     final_pretax = sa.value + ba.value + st.value + bt.value
-    cagr_pretax = float(final_pretax ** (1.0 / years) - 1.0)
+    cagr_pretax = float((final_pretax / initial_pretax) ** (1.0 / years) - 1.0)
 
     return {
         "final_pretax": final_pretax,
