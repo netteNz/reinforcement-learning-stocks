@@ -61,3 +61,6 @@ reports/sanity_scan_report.json
 
 # Wide feature test: downloaded Yahoo cache
 data/universe/
+
+# Fund backtests: downloaded Yahoo cache
+data/funds/
