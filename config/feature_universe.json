@@ -1,0 +1,13 @@
+{
+  "XLK": ["AAPL", "MSFT", "NVDA", "AMD", "MU", "INTC", "ORCL", "CSCO", "TXN"],
+  "VOX": ["GOOGL", "META", "NFLX", "DIS", "CMCSA", "VZ", "T", "TMUS", "CHTR"],
+  "XLY": ["AMZN", "TSLA", "HD", "MCD", "NKE", "LOW", "SBUX", "BKNG", "TJX"],
+  "XLP": ["PG", "KO", "PEP", "WMT", "COST", "MDLZ", "CL", "KMB", "MO"],
+  "XLF": ["JPM", "BAC", "WFC", "GS", "MS", "C", "BLK", "AXP", "USB"],
+  "XLV": ["JNJ", "UNH", "LLY", "PFE", "MRK", "ABT", "TMO", "AMGN", "BMY"],
+  "XLE": ["XOM", "CVX", "COP", "SLB", "EOG", "PSX", "VLO", "OXY", "HAL"],
+  "XLI": ["CAT", "UNP", "BA", "LMT", "DE", "UPS", "EMR", "ETN", "ITW"],
+  "XLB": ["LIN", "SHW", "APD", "ECL", "FCX", "NEM", "NUE", "VMC", "PPG"],
+  "XLU": ["NEE", "DUK", "SO", "D", "AEP", "EXC", "SRE", "XEL", "ED"],
+  "IYR": ["AMT", "PLD", "CCI", "EQIX", "PSA", "SPG", "O", "WELL", "AVB"]
+}

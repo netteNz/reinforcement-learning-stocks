@@ -1,6 +1,25 @@
 # Project State: Reinforcement Learning Stocks
-**Date:** May 19, 2026  
-**Phase:** Quantitative Refinement & Champion Retraining (Discrete Action Masking & Economic Realism)
+**Date:** December 26, 2026 (historical sections below: May–August 2026)  
+**Phase:** Research Closed — Track A Personal Portfolio Policy
+
+---
+
+## FINAL STATUS ADDENDUM — 2026-12-26 (supersedes all earlier sections below)
+
+Everything below this addendum is historical record from May–August 2026. All promotion claims, Phase 3 exit-signal wiring plans, and Wave-Aware retraining plans below are **superseded**.
+
+- **Promotions (`staging/models/ensemble_config.json`):** **0 tickers are `production_ready: true`.**
+  - `nvda`: `false` — Stage 1 review (`NOT VALIDATED`, 2026-12-10; blocked legacy orders inflated Sharpe vs always-long 1.461 and real buy-and-hold 0.744).
+  - `amd`: `false` — un-promoted 2026-07-06 (policy collapse, `test_trade_rate = 0.0`).
+  - `mu`: `false` — Stage 1 review (`DEMOTE`, 2026-12-10; long 99.1% of bars, Sharpe 1.988 vs 2.073 buy-and-hold).
+  - `amzn`: `false` — un-promoted 2026-12-26 (orphaned `run_label` `sweep_amzn_stage1_v2`, 0 leaderboard rows; already `DEFERRED`).
+  - `googl`: `false` — un-promoted 2026-12-26 (orphaned `run_label` `googl_ppo_pilot`, 0 leaderboard rows; already `DEFERRED`).
+  - `aapl`: `"monitor"` (not `true`).
+- **Safety gate enforced:** `EnsembleAgent.__init__` (`src/trading_agent.py`) now raises `RuntimeError` when `production_ready` is `false` (or unset/`null`) unless `allow_unvalidated=True` is passed for offline diagnostics.
+- **Closed research tracks:**
+  - Single-stock PPO training & daily price-signal search — **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`; Stage 2 vol sizing `DROP`, Stage 3 wide feature test `INCONCLUSIVE`, 0/18 cells passed).
+  - Equity market-timing (200-day SMA trend rule, `halfway` buy-back rule, recovery-buying rules, 60/40-with-trend) — **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`; `halfway` failed 1/7 foreign markets, plain 200d rule passed US by 3 bps and lost to holding in 5/7 foreign markets after tax).
+- **Active output:** Track A personal portfolio analysis (`src/portfolio_policy.py`, `data/audit/portfolio_policy/summary.md`) and 1-page policy (`docs/INVESTMENT_POLICY.md`).
 
 ---
 
@@ -41,9 +60,52 @@ re-promoted.
 
 ---
 
-## 1. Executive Summary
+## ADDENDUM — 2026-08-08 AMD collapse root-caused and fixed (data caches refreshed)
 
-The **Binary PPO + Min-Hold Constraints** architecture has successfully promoted **3 tickers**: NVDA, AMD, and MU.
+Caches for NVDA/AMD/MU were 94-130 days stale (last refreshed ~Feb-May 2026);
+refreshed via new `scripts/refresh_ticker_caches.py`. A DuckDB-based integrity
+checker (`src/data_integrity.py`, `scripts/check_data_integrity.py`) and a
+sweep-drift comparator (`src/sweep_drift.py`, `scripts/compare_sweep_drift.py`)
+were built this session and used to detect behavioral drift after the refresh
+— see `sessions/session-2026-08-08-data-refresh-and-amd-collapse-fix.md` for
+full detail.
+
+**AMD's collapse is root-caused, not just reproduced.** Following this
+document's own "Next step" above: reran AMD with `--phase1-telemetry`
+(`data/audit/phase1_runs/amd-low-friction-minhold1-8updates-0808/seed*/entropy.csv`)
+and confirmed the near-50/50 deadlock directly in the logits — early training
+sits at `entropy≈0.693` (=ln 2, literal coin flip), `action_prob≈0.50`. Under
+the old `min_hold_bars=3`, this coin flip has always resolved toward cash
+(matching the 2026-07-06 finding above). The mechanism: masking locks the
+policy into a new position for `min_hold_bars` steps after any trade, so a
+higher min-hold makes an early bad exploratory trade more costly — this is
+the *exact* mechanism already identified and fixed for NVDA (line ~92: fixed
+by reducing `min_hold_bars` 3→1). AMD's config was never given that same fix.
+
+Reran AMD with `--min-hold-bars 1` (was 3), 5 seeds, `--n-envs 4` (halved
+from default 8 to double policy updates per run to ~8, same total
+`--timesteps 60000` budget): **all 5 seeds recovered from total collapse.**
+Seed 7 passes 6/6 gates (Sharpe 1.70, alpha +2.33, accuracy 54.5%, trade rate
+70.3%). The other 4 seeds also recovered (Sharpe 1.39-1.42, alpha +1.71-1.83)
+but overtrade (Gate 6 fails, 98-100% trade rate) — a separate, smaller reward-
+tuning problem, not the collapse.
+
+MU also has a newly-collapsed seed (seed 3, in `mu-phase1-baseline-refresh-0807`)
+with the identical "always Hold" telemetry signature, confirmed via new
+`scripts/diagnose_seed_collapse.py`. MU already uses `min_hold_bars=1`, so
+this is likely the generic near-tie failure mode rather than the same
+min-hold mechanism — not yet root-caused.
+
+`staging/models/ensemble_config.json` and this document's promoted-tickers
+table were **not** updated — re-promoting AMD (or dropping the collapsed MU
+seed) is a decision left for the user, not applied automatically from one
+sweep.
+
+---
+
+## 1. Executive Summary (Historical — Superseded 2026-12-26)
+
+In May 2026, the **Binary PPO + Min-Hold Constraints** architecture temporarily marked 3 tickers (`NVDA`, `AMD`, `MU`) as promoted. All three were subsequently un-promoted (see top 2026-12-26 addendum).
 
 **Active Phase: Quantitative Refinement & Retraining**
 To address long-term stability and policy degeneration risks, we have refactored the trading environment and experiments pipeline to integrate **Discrete Action Masking** (`sb3-contrib.MaskablePPO`) and **Unconditional Economic Friction (Transaction Costs)**.
@@ -73,7 +135,7 @@ Stationary technical features audited and corrected for strict realism:
 
 ---
 
-## 3. NVDA — Promoted ✅ (Binary PPO Retrofit Complete)
+## 3. NVDA — Un-promoted (Historical May 2026 Record; NOT VALIDATED 2026-12-10)
 
 **Champion sweep:** `nvda-ppo-minhold1-extended`  
 **Seeds:** 3, 13, 7, 42 | **Obs space:** Raw 10-feature (`use_stationary_features=False`, obs shape 18)  
@@ -99,7 +161,7 @@ Stationary technical features audited and corrected for strict realism:
 
 ---
 
-## 4. AMD — Promoted ✅
+## 4. AMD — Un-promoted (Historical May 2026 Record; Collapsed 2026-07-06)
 
 **Champion sweep:** `amd-ppo-hold-fix`  
 **Seeds:** 13 | **Obs space:** Stationary 27-feature
@@ -126,11 +188,11 @@ During PPO retrofit, AMD drifted too heavily under high hold penalties. Dropping
 ### PPO Pivot Recovery (May 2026)
 We successfully recovered "dropped" tickers by switching from continuous SAC to **Binary PPO**.
 
-| Ticker | Result | Alpha vs QQQ | Status |
-|--------|--------|--------------|--------|
-| **NVDA** | **PASS** | **+0.11–+0.52** | ✅ Promoted Binary PPO |
-| **AMD** | **PASS** | **+0.28** | ✅ Promoted Binary PPO |
-| **MU** | **PASS** | **+1.82** | ✅ Promoted Binary PPO (Gate 6 waiver) |
+| Ticker | Result | Alpha vs QQQ | Historical May 2026 Status (Superseded) |
+|--------|--------|--------------|------------------------------------------|
+| **NVDA** | **PASS (invalidated 2026-12-10)** | **+0.11–+0.52** | `production_ready: false` (2026-12-10) |
+| **AMD** | **PASS (collapsed 2026-07-06)** | **+0.28** | `production_ready: false` (2026-07-06) |
+| **MU** | **PASS (demoted 2026-12-10)** | **+1.82** | `production_ready: false` (2026-12-10) |
 | **GOOGL** | **DEFERRED** | — | Drift wall 0.55–0.57, 5 sweeps exhausted |
 | **AMZN** | **DEFERRED** | — | Drift wall 0.54–0.55, always-long bias |
 | **AAPL** | **DEFERRED** | — | 7 sweeps, 0% trade rate, architecturally incompatible |
@@ -178,15 +240,15 @@ DEFAULT_TICKER = "nvda"
 
 ---
 
-| Ticker | Status | Architecture | Alpha | min_hold | Gate 6 |
-|--------|--------|--------------|-------|----------|--------|
-| NVDA | ✅ Promoted | **PPO Binary** | +0.11–+0.52 | **1** | 48–62% |
-| AMD | ✅ Promoted | **PPO Binary** | +0.28 | 3 | 42.9% |
-| MU | ✅ Promoted | **PPO Binary** | +1.82 | 1 | 95.6% ⚠️ waiver |
-| AMZN | ❌ Deferred | Incompatible | — | — | — |
-| GOOGL | ❌ Deferred | Incompatible | — | — | — |
-| AAPL | ❌ Deferred | Incompatible | — | — | — |
-| ALAB | ⏳ Future | XGB/RF | — | — | — |
+| Ticker | Current `production_ready` (2026-12-26) | Architecture (Historical) | Alpha (Historical) | min_hold | Gate 6 |
+|--------|----------------------------------------|---------------------------|--------------------|----------|--------|
+| NVDA | `false` (NOT VALIDATED) | **PPO Binary** | +0.11–+0.52 | **1** | 48–62% |
+| AMD | `false` (collapsed) | **PPO Binary** | +0.28 | 3 | 42.9% |
+| MU | `false` (DEMOTE, 99% long) | **PPO Binary** | +1.82 | 1 | 95.6% waiver |
+| AMZN | `false` (orphaned / deferred) | Incompatible | — | — | — |
+| GOOGL | `false` (orphaned / deferred) | Incompatible | — | — | — |
+| AAPL | `"monitor"` (deferred) | Incompatible | — | — | — |
+| ALAB | — (unreviewed) | XGB/RF | — | — | — |
 
 ---
 

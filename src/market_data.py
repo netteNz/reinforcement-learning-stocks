@@ -196,6 +196,7 @@ def _build_training_data_from_raw(
     if use_stationary_features:
         training_data = indicators.copy()
         training_data["RawClose"] = base_training["RawClose"]
+        training_data["RawVolume"] = base_training["RawVolume"]
         for col in ["Open", "High", "Low", "Close", "Volume"]:
             training_data[f"Orig{col}"] = base_training[col]
     else:
@@ -311,7 +312,7 @@ def parse_and_normalize_ohlcv(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_training_frame(normalized: pd.DataFrame) -> pd.DataFrame:
-    required = {"Date", "OpenNorm", "HighNorm", "LowNorm", "CloseNorm", "VolumeNorm", "Close"}
+    required = {"Date", "OpenNorm", "HighNorm", "LowNorm", "CloseNorm", "VolumeNorm", "Close", "Volume"}
     missing = required - set(normalized.columns)
     if missing:
         raise ValueError(f"Missing normalized fields: {sorted(missing)}")
@@ -325,6 +326,7 @@ def build_training_frame(normalized: pd.DataFrame) -> pd.DataFrame:
             Close=("CloseNorm", "mean"),
             Volume=("VolumeNorm", "mean"),
             RawClose=("Close", "mean"),
+            RawVolume=("Volume", "mean"),
         )
         .sort_values("Date")
         .reset_index(drop=True)

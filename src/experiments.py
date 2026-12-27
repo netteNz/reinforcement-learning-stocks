@@ -183,9 +183,14 @@ def _simulate_with_model(model, df: pd.DataFrame, env_kwargs: dict[str, float | 
                 "reward_pnl": float(info.get("reward_pnl", 0.0)),
                 "reward_hold_penalty": float(info.get("reward_hold_penalty", 0.0)),
                 "reward_action_bonus": float(info.get("reward_action_bonus", 0.0)),
+                "reward_turnover_penalty": float(info.get("reward_turnover_penalty", 0.0)),
                 "reward_drawdown_penalty": float(info.get("reward_drawdown_penalty", 0.0)),
                 "reward_drawdown": float(info.get("reward_drawdown", 0.0)),
                 "realized_return": float(info.get("realized_return", 0.0)),  # No look-ahead bias
+                "execution_notional": float(info.get("execution_notional", 0.0)),
+                "execution_fee": float(info.get("execution_fee", 0.0)),
+                "execution_trade_penalty": float(info.get("execution_trade_penalty", 0.0)),
+                "execution_price_impact_cost": float(info.get("execution_price_impact_cost", 0.0)),
             }
         )
         if terminated or truncated:
@@ -220,6 +225,23 @@ def _summarize_rewards(signal_df: pd.DataFrame, prefix: str) -> dict[str, float]
         f"{prefix}_reward_turnover_penalty_mean": float(signal_df.get("reward_turnover_penalty", pd.Series([0.0])).mean()),
         f"{prefix}_reward_drawdown_penalty_mean": float(signal_df["reward_drawdown_penalty"].mean()),
         f"{prefix}_reward_drawdown_mean": float(signal_df["reward_drawdown"].mean()),
+    }
+
+
+def _summarize_execution(signal_df: pd.DataFrame, prefix: str, initial_balance: float) -> dict[str, float | int]:
+    """Orders actually filled and cost actually paid, as opposed to `{prefix}_trade_rate`
+    (share of bars spent long) and `{prefix}_trade_count` (round trips from signal_analytics)."""
+    if signal_df.empty or "execution_notional" not in signal_df.columns:
+        return {f"{prefix}_executed_trade_count": 0, f"{prefix}_cost_paid_frac": 0.0}
+
+    cost_paid = (
+        signal_df["execution_fee"].sum()
+        + signal_df["execution_trade_penalty"].sum()
+        + signal_df["execution_price_impact_cost"].sum()
+    )
+    return {
+        f"{prefix}_executed_trade_count": int((signal_df["execution_notional"] > 0).sum()),
+        f"{prefix}_cost_paid_frac": float(cost_paid / max(float(initial_balance), 1e-8)),
     }
 
 
@@ -308,6 +330,19 @@ def _attach_config_stability_metrics(leaderboard: pd.DataFrame) -> pd.DataFrame:
         leaderboard["reward_pnl_scale"] = 0.0
     else:
         leaderboard["reward_pnl_scale"] = pd.to_numeric(leaderboard["reward_pnl_scale"], errors="coerce").fillna(0.0)
+    # Rows written before these columns existed ran on the legacy execution path at the
+    # TradingEnv default balance, so those values are known. Masking/n_envs were never
+    # recorded and are unknown; NaN keeps such rows grouped together (dropna=False) exactly
+    # as they were before the keys were added.
+    for col, legacy_default in (
+        ("realistic_execution", 0),
+        ("rebalance_band", 0.05),
+        ("initial_balance", 1000.0),
+        ("use_action_masking", np.nan),
+        ("n_envs", np.nan),
+    ):
+        if col not in leaderboard.columns:
+            leaderboard[col] = legacy_default
 
     config_keys = [
         "leaderboard_version",
@@ -342,6 +377,11 @@ def _attach_config_stability_metrics(leaderboard: pd.DataFrame) -> pd.DataFrame:
         "reward_ignore_transaction_cost",
         "binary_actions",
         "min_hold_bars",
+        "realistic_execution",
+        "rebalance_band",
+        "initial_balance",
+        "use_action_masking",
+        "n_envs",
     ]
 
     grouped = (
@@ -654,6 +694,9 @@ def run_experiments(args: argparse.Namespace) -> pd.DataFrame:
         "max_episode_steps": args.max_episode_steps,
         "random_start": args.random_start,
         "use_cooldown_obs": args.use_cooldown_obs,
+        "realistic_execution": args.realistic_execution,
+        "rebalance_band": args.rebalance_band,
+        "initial_balance": args.initial_balance,
     }
 
     reward_return_scales = _parse_float_list(args.reward_return_scale)
@@ -804,6 +847,8 @@ def run_experiments(args: argparse.Namespace) -> pd.DataFrame:
         test_metrics = compute_metrics(test_enriched)
         val_reward = _summarize_rewards(val_signals, prefix="val")
         test_reward = _summarize_rewards(test_signals, prefix="test")
+        val_execution = _summarize_execution(val_signals, prefix="val", initial_balance=args.initial_balance)
+        test_execution = _summarize_execution(test_signals, prefix="test", initial_balance=args.initial_balance)
         val_strategy_risk = _risk_metrics_from_equity(val_signals["net_worth"], prefix="val")
         test_strategy_risk = _risk_metrics_from_equity(test_signals["net_worth"], prefix="test")
 
@@ -843,6 +888,11 @@ def run_experiments(args: argparse.Namespace) -> pd.DataFrame:
             "binary_actions": int(args.binary_actions),
             "min_hold_bars": args.min_hold_bars,
             "use_cooldown_obs": int(args.use_cooldown_obs),
+            "use_action_masking": int(args.use_action_masking),
+            "n_envs": args.n_envs,
+            "realistic_execution": int(args.realistic_execution),
+            "rebalance_band": args.rebalance_band,
+            "initial_balance": args.initial_balance,
             "bars_per_year": bars_per_year,
             "val_overall_accuracy": val_metrics.overall_accuracy,
             "val_actionable_accuracy": val_metrics.actionable_accuracy,
@@ -867,6 +917,8 @@ def run_experiments(args: argparse.Namespace) -> pd.DataFrame:
         print(f"Run {idx} completed in {duration_str}.")
         row.update(val_reward)
         row.update(test_reward)
+        row.update(val_execution)
+        row.update(test_execution)
         row.update(val_strategy_risk)
         row.update(test_strategy_risk)
         row.update(val_benchmark_risk)
@@ -942,6 +994,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--execution-mode", default="same_bar", choices=["same_bar", "next_bar"], help="Execution timing model.")
     parser.add_argument("--spread-bps", type=float, default=0.0, help="Half-spread is applied around mid for buys/sells (in bps).")
     parser.add_argument("--slippage-bps", type=float, default=0.0, help="Additional one-way slippage added to execution price (in bps).")
+    parser.add_argument(
+        "--realistic-execution",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Trade on change of intent (rebalance band) and record realized exposure. Off = legacy path all historical rows ran on.",
+    )
+    parser.add_argument("--rebalance-band", type=float, default=0.05, help="Requested-weight change needed to re-solve shares (realistic_execution only).")
+    parser.add_argument("--initial-balance", type=float, default=1000.0, help="Starting cash for train/val/test envs (1000 = TradingEnv default used by all historical rows).")
     parser.add_argument("--max-weight-delta-per-step", default="0.0", help="Maximum absolute change in target weight allowed per step (list).")
     parser.add_argument("--reward-return-scale", default="1.0", help="Weight for portfolio-return reward term (list).")
     parser.add_argument("--reward-pnl-scale", default="0.0", help="Additional weight for realized portfolio P&L (list).")

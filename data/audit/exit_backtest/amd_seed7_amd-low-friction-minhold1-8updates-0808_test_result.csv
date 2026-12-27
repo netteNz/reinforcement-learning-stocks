@@ -1,0 +1,2 @@
+name,sharpe,alpha_vs_qqq,max_drawdown,cumulative_return,avg_hold_bars,exit_rate,trade_count,win_rate
+trailing_10pct,1.5593,-0.0937,-0.2875,2.2375,49.8,0.1602,5,0.6

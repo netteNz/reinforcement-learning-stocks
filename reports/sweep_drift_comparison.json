@@ -1,0 +1,201 @@
+[
+  {
+    "ticker": "NVDA",
+    "run_label": "nvda-ppo-minhold1-extended",
+    "new_run_label": "nvda-ppo-minhold1-extended-refresh-0807",
+    "active_seeds": [
+      3,
+      13,
+      7,
+      42
+    ],
+    "baseline_seed_count": 4,
+    "new_seed_count": 4,
+    "matched_seeds": [
+      3,
+      13,
+      7,
+      42
+    ],
+    "deltas": [
+      {
+        "seed": 3,
+        "test_sharpe_ratio_baseline": 0.5366240317476471,
+        "test_alpha_vs_qqq_baseline": -0.3919145486130364,
+        "test_actionable_accuracy_baseline": 0.6666666666666666,
+        "test_trade_win_rate_baseline": 0.5882352941176471,
+        "test_trade_rate_baseline": 0.0398126463700234,
+        "test_sharpe_ratio_new": 1.4831337930422428,
+        "test_alpha_vs_qqq_new": 0.4973319663454973,
+        "test_actionable_accuracy_new": 0.5498392282958199,
+        "test_trade_win_rate_new": 0.5389221556886228,
+        "test_trade_rate_new": 0.7643020594965675,
+        "test_sharpe_ratio_delta": 0.9465097612945957,
+        "test_alpha_vs_qqq_delta": 0.8892465149585337,
+        "test_actionable_accuracy_delta": -0.11682743837084675,
+        "test_trade_win_rate_delta": -0.049313138429024295,
+        "test_trade_rate_delta": 0.7244894131265441
+      },
+      {
+        "seed": 13,
+        "test_sharpe_ratio_baseline": 1.793667987311056,
+        "test_alpha_vs_qqq_baseline": 0.2050401100631138,
+        "test_actionable_accuracy_baseline": 0.5673469387755102,
+        "test_trade_win_rate_baseline": 0.5509433962264151,
+        "test_trade_rate_baseline": 0.6206088992974239,
+        "test_sharpe_ratio_new": 1.5352476818193888,
+        "test_alpha_vs_qqq_new": 0.5949716193911521,
+        "test_actionable_accuracy_new": 0.5498392282958199,
+        "test_trade_win_rate_new": 0.5389221556886228,
+        "test_trade_rate_new": 0.7643020594965675,
+        "test_sharpe_ratio_delta": -0.25842030549166717,
+        "test_alpha_vs_qqq_delta": 0.3899315093280383,
+        "test_actionable_accuracy_delta": -0.017507710479690353,
+        "test_trade_win_rate_delta": -0.0120212405377923,
+        "test_trade_rate_delta": 0.14369316019914358
+      },
+      {
+        "seed": 7,
+        "test_sharpe_ratio_baseline": 1.7843360955076366,
+        "test_alpha_vs_qqq_baseline": 0.2606651777053246,
+        "test_actionable_accuracy_baseline": 0.5673469387755102,
+        "test_trade_win_rate_baseline": 0.5509433962264151,
+        "test_trade_rate_baseline": 0.6206088992974239,
+        "test_sharpe_ratio_new": 1.508398773452609,
+        "test_alpha_vs_qqq_new": 0.5570520880877456,
+        "test_actionable_accuracy_new": 0.5498392282958199,
+        "test_trade_win_rate_new": 0.5389221556886228,
+        "test_trade_rate_new": 0.7643020594965675,
+        "test_sharpe_ratio_delta": -0.27593732205502763,
+        "test_alpha_vs_qqq_delta": 0.29638691038242104,
+        "test_actionable_accuracy_delta": -0.017507710479690353,
+        "test_trade_win_rate_delta": -0.0120212405377923,
+        "test_trade_rate_delta": 0.14369316019914358
+      },
+      {
+        "seed": 42,
+        "test_sharpe_ratio_baseline": 1.7196599854458356,
+        "test_alpha_vs_qqq_baseline": 0.3611059486022354,
+        "test_actionable_accuracy_baseline": 0.5673469387755102,
+        "test_trade_win_rate_baseline": 0.5509433962264151,
+        "test_trade_rate_baseline": 0.6206088992974239,
+        "test_sharpe_ratio_new": 1.5069522688729151,
+        "test_alpha_vs_qqq_new": 0.4968313836886369,
+        "test_actionable_accuracy_new": 0.5498392282958199,
+        "test_trade_win_rate_new": 0.5389221556886228,
+        "test_trade_rate_new": 0.7643020594965675,
+        "test_sharpe_ratio_delta": -0.21270771657292054,
+        "test_alpha_vs_qqq_delta": 0.1357254350864015,
+        "test_actionable_accuracy_delta": -0.017507710479690353,
+        "test_trade_win_rate_delta": -0.0120212405377923,
+        "test_trade_rate_delta": 0.14369316019914358
+      }
+    ]
+  },
+  {
+    "ticker": "AMD",
+    "run_label": "amd-masked-ppo-v1-low-friction",
+    "new_run_label": "amd-masked-ppo-v1-low-friction-refresh-0807",
+    "active_seeds": [
+      21
+    ],
+    "baseline_seed_count": 1,
+    "new_seed_count": 1,
+    "matched_seeds": [
+      21
+    ],
+    "deltas": [
+      {
+        "seed": 21,
+        "test_sharpe_ratio_baseline": 0.0,
+        "test_alpha_vs_qqq_baseline": -0.4191735809242618,
+        "test_actionable_accuracy_baseline": 0.0,
+        "test_trade_win_rate_baseline": 0.0,
+        "test_trade_rate_baseline": 0.0,
+        "test_sharpe_ratio_new": 1.3944111270914594,
+        "test_alpha_vs_qqq_new": 1.7095175780245755,
+        "test_actionable_accuracy_new": 0.528395061728395,
+        "test_trade_win_rate_new": 0.5252293577981652,
+        "test_trade_rate_new": 0.9977116704805492,
+        "test_sharpe_ratio_delta": 1.3944111270914594,
+        "test_alpha_vs_qqq_delta": 2.128691158948837,
+        "test_actionable_accuracy_delta": 0.528395061728395,
+        "test_trade_win_rate_delta": 0.5252293577981652,
+        "test_trade_rate_delta": 0.9977116704805492
+      }
+    ]
+  },
+  {
+    "ticker": "MU",
+    "run_label": "mu-phase1-baseline",
+    "new_run_label": "mu-phase1-baseline-refresh-0807",
+    "active_seeds": [
+      3,
+      7,
+      42
+    ],
+    "baseline_seed_count": 3,
+    "new_seed_count": 3,
+    "matched_seeds": [
+      3,
+      7,
+      42
+    ],
+    "deltas": [
+      {
+        "seed": 3,
+        "test_sharpe_ratio_baseline": 1.7734022616075673,
+        "test_alpha_vs_qqq_baseline": 3.070220386270039,
+        "test_actionable_accuracy_baseline": 0.5495049504950495,
+        "test_trade_win_rate_baseline": 0.5467289719626168,
+        "test_trade_rate_baseline": 1.0,
+        "test_sharpe_ratio_new": 0.0,
+        "test_alpha_vs_qqq_new": -0.4301001790020973,
+        "test_actionable_accuracy_new": 0.0,
+        "test_trade_win_rate_new": 0.0,
+        "test_trade_rate_new": 0.0,
+        "test_sharpe_ratio_delta": -1.7734022616075673,
+        "test_alpha_vs_qqq_delta": -3.500320565272136,
+        "test_actionable_accuracy_delta": -0.5495049504950495,
+        "test_trade_win_rate_delta": -0.5467289719626168,
+        "test_trade_rate_delta": -1.0
+      },
+      {
+        "seed": 7,
+        "test_sharpe_ratio_baseline": 1.7171830746216443,
+        "test_alpha_vs_qqq_baseline": 2.6614649472489624,
+        "test_actionable_accuracy_baseline": 0.548469387755102,
+        "test_trade_win_rate_baseline": 0.5456730769230769,
+        "test_trade_rate_baseline": 0.97196261682243,
+        "test_sharpe_ratio_new": 1.9396781249097828,
+        "test_alpha_vs_qqq_new": 5.522740487018831,
+        "test_actionable_accuracy_new": 0.5472154963680388,
+        "test_trade_win_rate_new": 0.5448275862068965,
+        "test_trade_rate_new": 0.9954233409610984,
+        "test_sharpe_ratio_delta": 0.22249505028813843,
+        "test_alpha_vs_qqq_delta": 2.861275539769869,
+        "test_actionable_accuracy_delta": -0.0012538913870632218,
+        "test_trade_win_rate_delta": -0.0008454907161803416,
+        "test_trade_rate_delta": 0.0234607241386684
+      },
+      {
+        "seed": 42,
+        "test_sharpe_ratio_baseline": 1.7734022616075673,
+        "test_alpha_vs_qqq_baseline": 3.070220386270039,
+        "test_actionable_accuracy_baseline": 0.5495049504950495,
+        "test_trade_win_rate_baseline": 0.5467289719626168,
+        "test_trade_rate_baseline": 1.0,
+        "test_sharpe_ratio_new": 1.907225113432423,
+        "test_alpha_vs_qqq_new": 5.2730135873159725,
+        "test_actionable_accuracy_new": 0.5469879518072289,
+        "test_trade_win_rate_new": 0.5446224256292906,
+        "test_trade_rate_new": 1.0,
+        "test_sharpe_ratio_delta": 0.13382285182485565,
+        "test_alpha_vs_qqq_delta": 2.2027932010459335,
+        "test_actionable_accuracy_delta": -0.0025169986878206263,
+        "test_trade_win_rate_delta": -0.002106546333326187,
+        "test_trade_rate_delta": 0.0
+      }
+    ]
+  }
+]

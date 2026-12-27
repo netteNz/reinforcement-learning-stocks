@@ -1,0 +1,11 @@
+kind,row_index,seed,active_seed,maskable,initial_balance,leaderboard_test_sharpe,leaderboard_val_sharpe,era_old_sharpe,reproduced,old_sharpe,old_cumulative_return,old_max_drawdown,old_long_share,old_executed_trades,old_blocked_entry_bars,real_sharpe,real_cumulative_return,real_max_drawdown,real_long_share,real_executed_trades,real_blocked_entry_bars
+row,121,7,True,True,1000.0,1.6532,1.2821,1.6694,False,1.8848,5.3479,-0.4691,0.9818,183.0,0.0,2.0752,7.4742,-0.3883,0.9977,3.0,0.0
+row,123,3,True,True,1000.0,1.7734,1.1409,1.7592,False,2.1391,8.1405,-0.4056,0.9909,170.0,0.0,2.0752,7.4742,-0.3883,0.9977,3.0,0.0
+row,124,42,True,True,1000.0,1.7734,1.1409,1.7592,False,1.988,6.2313,-0.4539,0.9909,127.0,0.0,2.0752,7.4742,-0.3883,0.9977,3.0,0.0
+row,139,7,True,True,1000.0,1.7172,0.8032,1.6256,False,2.0107,6.3247,-0.4691,0.9681,169.0,0.0,2.0558,6.9108,-0.4215,0.9886,7.0,0.0
+row,494,3,True,True,1000.0,0.0,0.0,0.0,True,0.0,0.0,-0.0,0.0,0.0,0.0,0.0,0.0,-0.0,0.0,0.0,0.0
+row,495,42,True,True,1000.0,0.0,0.0,0.0,True,0.0,0.0,-0.0,0.0,0.0,0.0,0.0,0.0,-0.0,0.0,0.0,0.0
+ensemble test-picked,123;124;139,3;42;7,,,1000.0,,,,,1.988,6.2313,-0.4539,0.9909,127.0,0.0,2.0752,7.4742,-0.3883,0.9977,3.0,0.0
+ensemble val-picked,121;123;124,7;3;42,,,1000.0,,,,,1.988,6.2313,-0.4539,0.9909,127.0,0.0,2.0752,7.4742,-0.3883,0.9977,3.0,0.0
+always_long_old_path,,,,,1000.0,,,,,2.0447,7.1117,-0.4056,1.0,173.0,0.0,,,,,,
+buy_and_hold,,,,,1000.0,,,1.7818,,,,,,,,2.0733,7.4719,-0.3884,1.0,1.0,

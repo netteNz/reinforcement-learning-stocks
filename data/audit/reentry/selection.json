@@ -1,0 +1,70 @@
+{
+  "candidate": "halfway",
+  "verdict": "CANDIDATE: halfway",
+  "reason": "",
+  "run_date": "2026-12-11",
+  "d0": "1993-03-01",
+  "end": "2026-11-30",
+  "tax": [
+    0.24,
+    0.15
+  ],
+  "mdd_hold": -0.5563183184192284,
+  "mdd_limit": -0.4172387388144213,
+  "rules": {
+    "plain": {
+      "cagr_after_sale": 0.08849416055791526,
+      "cagr_before_sale": 0.08861720976399479,
+      "cagr_pretax": 0.10408514606078634,
+      "mdd": -0.235317635267571,
+      "switches": 40,
+      "share_in_stocks": 0.774273272919854,
+      "eligible": false
+    },
+    "daily200": {
+      "cagr_after_sale": 0.08164711619584097,
+      "cagr_before_sale": 0.08241162465726726,
+      "cagr_pretax": 0.09644862304192525,
+      "mdd": -0.3330421285211367,
+      "switches": 76,
+      "share_in_stocks": 0.8345298340590797,
+      "eligible": true
+    },
+    "ma50": {
+      "cagr_after_sale": 0.08656226897844999,
+      "cagr_before_sale": 0.08711227358826612,
+      "cagr_pretax": 0.10168011107987551,
+      "mdd": -0.4601160779390241,
+      "switches": 62,
+      "share_in_stocks": 0.9084382723314111,
+      "eligible": false
+    },
+    "bounce10": {
+      "cagr_after_sale": 0.07905424998601318,
+      "cagr_before_sale": 0.07917623205407454,
+      "cagr_pretax": 0.09328777923877718,
+      "mdd": -0.5227524610781107,
+      "switches": 62,
+      "share_in_stocks": 0.8808991408732494,
+      "eligible": false
+    },
+    "halfway": {
+      "cagr_after_sale": 0.08894428274266364,
+      "cagr_before_sale": 0.08949549309888583,
+      "cagr_pretax": 0.10441473726041162,
+      "mdd": -0.37883251783335725,
+      "switches": 52,
+      "share_in_stocks": 0.8222902200776745,
+      "eligible": true
+    },
+    "hold": {
+      "cagr_after_sale": 0.0981682091995304,
+      "cagr_before_sale": 0.10259383293114333,
+      "cagr_pretax": 0.10561457083003956,
+      "mdd": -0.5563183184192284,
+      "switches": 0,
+      "share_in_stocks": 1.0,
+      "eligible": false
+    }
+  }
+}

@@ -23,6 +23,7 @@ class EnsembleAgent:
         config_path: str,
         ticker: str,
         exit_manager: Optional[ExitManager] = None,
+        allow_unvalidated: bool = False,
     ):
         """
         Args:
@@ -30,6 +31,8 @@ class EnsembleAgent:
             config_path: path to ensemble_config.json
             ticker: ticker symbol (case-insensitive)
             exit_manager: optional ExitManager for post-inference risk control
+            allow_unvalidated: if True, allow loading tickers with production_ready=false
+                (offline diagnostics only) with a warning instead of raising RuntimeError
         """
         self.ensemble = ensemble
         self.ticker = ticker.lower()
@@ -49,11 +52,18 @@ class EnsembleAgent:
 
         ticker_cfg = config[self.ticker]
         production_ready = ticker_cfg.get("production_ready", False)
+        if production_ready is None:
+            production_ready = False
 
         if production_ready is False:
+            if not allow_unvalidated:
+                raise RuntimeError(
+                    f"Ticker '{self.ticker}' is marked production_ready=false in ensemble_config.json. "
+                    "Pass allow_unvalidated=True only for offline diagnostics."
+                )
             warnings.warn(
                 f"Ticker '{self.ticker}' is marked production_ready=false in ensemble_config.json. "
-                "Proceeding — review config before live deployment.",
+                "Proceeding because allow_unvalidated=True — offline diagnostics only.",
                 stacklevel=2,
             )
         elif production_ready == "monitor":

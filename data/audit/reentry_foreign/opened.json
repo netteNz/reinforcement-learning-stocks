@@ -1,0 +1,98 @@
+{
+  "opened": "2026-12-11",
+  "last_run": "2026-12-11",
+  "verdict": "FAIL",
+  "first_verdict": "FAIL",
+  "wins": 1,
+  "n_markets": 7,
+  "mean_diff": 0.0013820680905929045,
+  "wins_ok": false,
+  "mean_ok": false,
+  "markets": {
+    "Japan": {
+      "start": "1978-11-01",
+      "end": "2026-10-30",
+      "diff": 0.00033301119083151143,
+      "win": false
+    },
+    "Canada": {
+      "start": "1980-05-01",
+      "end": "2026-10-30",
+      "diff": 0.0017824620881070619,
+      "win": false
+    },
+    "UK": {
+      "start": "1984-11-01",
+      "end": "2026-10-30",
+      "diff": 0.0020856655456855666,
+      "win": false
+    },
+    "Australia": {
+      "start": "1985-11-01",
+      "end": "2026-10-30",
+      "diff": 0.006011752728203534,
+      "win": true
+    },
+    "Hong Kong": {
+      "start": "1987-11-02",
+      "end": "2026-10-30",
+      "diff": 0.0022835172367705603,
+      "win": false
+    },
+    "Germany": {
+      "start": "1988-11-01",
+      "end": "2026-10-30",
+      "diff": 0.0025845789725365,
+      "win": false
+    },
+    "France": {
+      "start": "1991-01-02",
+      "end": "2026-10-30",
+      "diff": -0.005406511127984404,
+      "win": false
+    }
+  },
+  "settings": {
+    "markets": {
+      "Japan": {
+        "symbol": "^N225",
+        "start": "1978-01-04"
+      },
+      "Canada": {
+        "symbol": "^GSPTSE",
+        "start": "1979-06-29"
+      },
+      "UK": {
+        "symbol": "^FTSE",
+        "start": "1984-01-03"
+      },
+      "Australia": {
+        "symbol": "^AORD",
+        "start": "1985-01-02"
+      },
+      "Hong Kong": {
+        "symbol": "^HSI",
+        "start": "1986-12-31"
+      },
+      "Germany": {
+        "symbol": "^GDAXI",
+        "start": "1987-12-30"
+      },
+      "France": {
+        "symbol": "^FCHI",
+        "start": "1990-03-01"
+      }
+    },
+    "end": "2026-10-30",
+    "candidate": "halfway",
+    "min_return_edge": 0.003,
+    "max_extra_drawdown": 0.05,
+    "min_wins": 5,
+    "split": "1993-03-01",
+    "tax": [
+      0.24,
+      0.15
+    ],
+    "cost_bps": 2.0
+  }
+}

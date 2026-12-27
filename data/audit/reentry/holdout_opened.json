@@ -1,0 +1,28 @@
+{
+  "candidate": "halfway",
+  "opened": "2026-12-11",
+  "last_run": "2026-12-11",
+  "verdict": "PASS",
+  "d0": "1927-04-01",
+  "end": "1993-02-26",
+  "criteria": [
+    {
+      "criterion": "after-tax return at least 0.3 points above plain",
+      "value": 0.08576861127663271,
+      "threshold": 0.07949469312312785,
+      "met": true
+    },
+    {
+      "criterion": "max drawdown no more than 5 points deeper than plain",
+      "value": -0.6057493927690021,
+      "threshold": -0.6404277392285848,
+      "met": true
+    },
+    {
+      "criterion": "max drawdown at least 25% smaller than holding",
+      "value": -0.6057493927690021,
+      "threshold": -0.6305549607645157,
+      "met": true
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # Trading Research Pipeline
 
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training and daily price-signal search are **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), equity market-timing is **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`), and active work is Track A personal portfolio policy (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`). `EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready` and raises `RuntimeError` for `false`/unset unless `allow_unvalidated=True` is passed for offline diagnostics. Skills below are preserved as reusable methodology if RL research resumes.
+
 ## Core Principle
 
 This repository follows a **signal-first, RL-second** workflow.
@@ -177,6 +179,31 @@ Every skill should end with:
   - artifact 1
   - artifact 2
 - comparability_note: Low / Medium / High + reason
+
+---
+
+## All Skills Index
+
+### Active Skills (`.github/skills/`)
+
+| Skill | Role | Status (2026-12-26) |
+|-------|------|---------------------|
+| `backtest-auditor` | Audit evaluation pipelines for leakage, metric validity, realism, and comparability | Active |
+| `environment-realism-auditor` | Audit execution, cost, impact, temporal, and sizing realism | Active |
+| `ui-ux-signal-analytics` | Design and improve `src/dashboard/` UI/UX for quant research workflows | Active |
+
+### Archived Skills (`.github/skills/archive/`)
+
+Moved out of top-level discovery because single-stock RL sweeps and live RL execution are closed/dormant (`0` `production_ready: true` tickers). Move back to `.github/skills/` if RL research resumes.
+
+| Skill | Role | Reason Archived |
+|-------|------|-----------------|
+| `strategy-refinement-analyst` | Judge completed sweep batches and route the next step | Tied to closed single-stock RL sweep/gate workflow |
+| `quant-experiment-strategist` | Turn a validated research question into a controlled experiment batch | Tied to closed `src/experiments.py` RL sweeps |
+| `reward-architect` | Diagnose RL reward misalignment and design reward variants | Single-stock PPO training is closed |
+| `quant-refinement-engineer` | Refactor env/training code and run differential experiments with telemetry | Overlaps with active auditors; RL training loop closed |
+| `wave-aware-refinement-fallback` | Optional wave-aware feature refinement with conservative fallback | Narrow inactive hypothesis |
+| `live-execution-analyst` | Pre-deployment/live drift, latency, slippage, and contract auditing | Dormant with 0 `production_ready` tickers |
 
 ---
 
