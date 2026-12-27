@@ -224,3 +224,67 @@ def test_signal_export_v2_compatibility_and_validation(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="market must be one of"):
         ExperimentConfig(exp_id="bad", market="forex", holdout_start="2025-01-01")
+
+
+def test_holdout_rolling_warmup_and_no_fit_leakage() -> None:
+    """unlock_holdout=True must warm rolling features from dev_df without fitting on holdout."""
+    from src.research.runner import evaluate_config
+
+    seen_train_max_ts: list[pd.Timestamp] = []
+
+    class RollingCheckSpec:
+        exp_id = "warmup_check"
+        market = "crypto"
+
+        def default_configs(self, smoke: bool = False) -> list[ExperimentConfig]:
+            return [
+                ExperimentConfig(
+                    exp_id=self.exp_id,
+                    market=self.market,
+                    holdout_start="2025-03-01",
+                    purge_bars=2,
+                    embargo_bars=2,
+                    n_splits=2,
+                    rebalance_step=3,
+                    top_frac=0.33,
+                )
+            ]
+
+        def load_panel(self, config: ExperimentConfig, smoke: bool = False) -> pd.DataFrame:
+            return _make_panel(n_days=70)
+
+        def compute_features(self, panel: pd.DataFrame, config: ExperimentConfig) -> pd.DataFrame:
+            ordered = panel.sort_values(["symbol", "timestamp"])
+            roll = ordered.groupby("symbol", sort=False)["close"].transform(
+                lambda s: s.rolling(10, min_periods=10).mean()
+            )
+            return pd.DataFrame({"ts": ordered["timestamp"], "roll10": roll}).reindex(panel.index)
+
+        def fit_predict(
+            self,
+            train_X: pd.DataFrame,
+            train_y: pd.Series,
+            test_X: pd.DataFrame,
+            config: ExperimentConfig,
+        ) -> pd.Series:
+            seen_train_max_ts.append(pd.to_datetime(train_X["ts"], utc=True).max())
+            # Output roll10 validity flag as score: NaN if cold-start failed.
+            return test_X["roll10"].copy()
+
+    spec = RollingCheckSpec()
+    cfg = spec.default_configs()[0]
+    row, scored = evaluate_config(spec, cfg, unlock_holdout=True)
+
+    # First holdout rows must have valid (non-NaN) 10-day rolling mean warmed from dev_df.
+    hold_rows = scored.loc[scored["is_holdout"]]
+    assert not hold_rows.empty
+    assert hold_rows["score"].notna().all()
+
+    # fit_predict must never see any timestamp >= holdout_start.
+    cutoff = pd.Timestamp(cfg.holdout_start, tz="UTC")
+    assert all(ts < cutoff for ts in seen_train_max_ts)
+
+    # Non-overlapping rebalance_step=3 scales periods_per_year accordingly.
+    assert row["rebalance_step"] == 3
+    assert row["periods_per_year"] == pytest.approx(365.0 / 3.0)
+

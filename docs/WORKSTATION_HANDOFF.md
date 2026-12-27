@@ -31,7 +31,7 @@ Native Windows hits a **61-handle limit** in `SubprocVecEnv` and often pulls CPU
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install --upgrade pip
-pip install torch --index-url https://download.pytorch.org/whl/cu124
+pip install torch --index-url https://download.pytorch.org/whl/cu124   # Ampere (RTX 30-series); use cu128 for Blackwell (RTX 50-series / sm_120)
 pip install -r requirements.txt -r requirements-research.txt
 ```
 

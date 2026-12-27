@@ -50,15 +50,25 @@ def _validate_panel(panel: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _periods_per_year(interval: str, market: str) -> float:
+def _periods_per_year(interval: str, market: str, rebalance_step: int = 1) -> float:
     base_days = 365.0 if market == "crypto" else 252.0
     if interval == "1d":
-        return base_days
+        return base_days / max(int(rebalance_step), 1)
     if interval == "4h":
-        return base_days * (6.0 if market == "crypto" else 1.625)
+        return (base_days * (6.0 if market == "crypto" else 1.625)) / max(int(rebalance_step), 1)
     if interval == "1h":
-        return base_days * (24.0 if market == "crypto" else 6.5)
-    return base_days
+        return (base_days * (24.0 if market == "crypto" else 6.5)) / max(int(rebalance_step), 1)
+    return base_days / max(int(rebalance_step), 1)
+
+
+def _subsample_rebalance_dates(scored_panel: pd.DataFrame, step: int) -> pd.DataFrame:
+    """Subsample to non-overlapping rebalance timestamps for multi-day forward horizons."""
+    if step <= 1 or scored_panel.empty:
+        return scored_panel
+    unique_ts = np.sort(pd.to_datetime(scored_panel["timestamp"], utc=True).unique())
+    keep = set(unique_ts[::step])
+    mask = pd.to_datetime(scored_panel["timestamp"], utc=True).isin(keep)
+    return scored_panel.loc[mask].copy()
 
 
 def evaluate_config(
@@ -105,14 +115,20 @@ def evaluate_config(
     scored_panel = pd.concat(oos_frames, axis=0, ignore_index=True)
 
     # Optional single-shot holdout evaluation (only when explicitly unlocked).
+    # Compute causal features on dev + holdout concatenated so rolling windows at the
+    # start of holdout are properly warmed up; fit_predict still sees ONLY dev rows
+    # strictly older than the final purge_bars timestamps.
     holdout_metrics: dict[str, Any] = {}
+    ppy = _periods_per_year(config.interval, config.market, config.rebalance_step)
     if unlock_holdout and not holdout_df.empty:
         holdout_df = holdout_df.reset_index(drop=True)
         unique_dev_ts = np.sort(dev_df["timestamp"].unique())
         cutoff_rank = max(len(unique_dev_ts) - config.purge_bars, 1)
         allowed_ts = set(unique_dev_ts[:cutoff_rank])
         fit_mask = dev_df["timestamp"].isin(allowed_ts)
-        hold_X = spec.compute_features(holdout_df, config)
+        full_df = pd.concat([dev_df, holdout_df], axis=0, ignore_index=True)
+        full_X = spec.compute_features(full_df, config)
+        hold_X = full_X.iloc[len(dev_df):].reset_index(drop=True)
         preds_h = spec.fit_predict(
             dev_X.loc[fit_mask],
             dev_y.loc[fit_mask],
@@ -124,12 +140,12 @@ def evaluate_config(
         h_scored["is_holdout"] = True
         h_ic = cross_sectional_rank_ic(h_scored)
         h_ls = long_short_bucket_metrics(
-            h_scored,
+            _subsample_rebalance_dates(h_scored, config.rebalance_step),
             top_frac=config.top_frac,
             fee_bps=config.fee_bps,
             spread_bps=config.spread_bps,
             long_only=config.long_only,
-            periods_per_year=_periods_per_year(config.interval, config.market),
+            periods_per_year=ppy,
         )
         holdout_metrics = {
             "holdout_mean_ic": h_ic["mean_ic"],
@@ -141,9 +157,8 @@ def evaluate_config(
 
     cv_panel = scored_panel.loc[~scored_panel["is_holdout"]]
     ic = cross_sectional_rank_ic(cv_panel)
-    ppy = _periods_per_year(config.interval, config.market)
     ls = long_short_bucket_metrics(
-        cv_panel,
+        _subsample_rebalance_dates(cv_panel, config.rebalance_step),
         top_frac=config.top_frac,
         fee_bps=config.fee_bps,
         spread_bps=config.spread_bps,
@@ -164,6 +179,7 @@ def evaluate_config(
         "exp_id": config.exp_id,
         "market": config.market,
         "interval": config.interval,
+        "rebalance_step": config.rebalance_step,
         "holdout_start": config.holdout_start,
         "holdout_unlocked": bool(unlock_holdout),
         "purge_bars": config.purge_bars,
