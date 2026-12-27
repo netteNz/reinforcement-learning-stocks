@@ -1,0 +1,226 @@
+"""Tests for the isolated research harness (src/research/) and v2 signal contract."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from experiments._template.spec import get_spec
+from src.research.contract import (
+    ExperimentConfig,
+    build_signal_export_v2,
+    write_rankings_export,
+    write_signal_export_v2,
+)
+from src.research.runner import merge_shards, run_worker, shard_configs
+from src.research.validation import (
+    cross_sectional_rank_ic,
+    deflated_sharpe_ratio,
+    enforce_holdout_vault,
+    long_short_bucket_metrics,
+    purged_walk_forward_splits,
+)
+
+
+def _make_panel(n_days: int = 80, symbols: list[str] | None = None) -> pd.DataFrame:
+    syms = symbols or ["AAPL", "AMD", "BTC-USD", "ETH-USD", "NVDA", "SOL-USD"]
+    dates = pd.bdate_range("2025-01-02", periods=n_days, tz="UTC")
+    rows = []
+    for t, dt in enumerate(dates):
+        for s_idx, sym in enumerate(syms):
+            # Deterministic cross-sectional signal with realistic cross-day rank noise
+            # so daily Spearman ICs are strongly positive without being identically 1.0.
+            sig = float(s_idx - len(syms) / 2.0) + 0.1 * np.sin(t * 0.2)
+            rows.append(
+                {
+                    "timestamp": dt,
+                    "symbol": sym,
+                    "close": 100.0 + t + s_idx,
+                    "score": sig,
+                    "fwd_return": 0.002 * sig + 0.0025 * np.cos(t * 1.3 + s_idx * 2.1),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def test_enforce_holdout_vault_locks_future_rows() -> None:
+    panel = _make_panel(n_days=60)
+    cutoff = pd.Timestamp(panel["timestamp"].sort_values().unique()[40]).strftime("%Y-%m-%d")
+
+    dev_locked, hold_locked = enforce_holdout_vault(panel, cutoff, unlock_holdout=False)
+    assert hold_locked.empty
+    assert (pd.to_datetime(dev_locked["timestamp"], utc=True) < pd.Timestamp(cutoff, tz="UTC")).all()
+
+    dev_open, hold_open = enforce_holdout_vault(panel, cutoff, unlock_holdout=True)
+    assert len(dev_open) == len(dev_locked)
+    assert not hold_open.empty
+    assert len(dev_open) + len(hold_open) == len(panel)
+    assert (pd.to_datetime(hold_open["timestamp"], utc=True) >= pd.Timestamp(cutoff, tz="UTC")).all()
+
+
+def test_purged_walk_forward_splits_enforce_purge_and_embargo() -> None:
+    panel = _make_panel(n_days=100)
+    purge_bars = 5
+    embargo_bars = 3
+    splits = purged_walk_forward_splits(
+        panel["timestamp"],
+        n_splits=4,
+        purge_bars=purge_bars,
+        embargo_bars=embargo_bars,
+        min_train_periods=20,
+    )
+    assert len(splits) == 4
+
+    unique_ts = np.sort(pd.to_datetime(panel["timestamp"], utc=True).unique())
+    ts_rank = pd.Series(np.arange(len(unique_ts)), index=unique_ts)
+    panel_ranks = pd.to_datetime(panel["timestamp"], utc=True).map(ts_rank).to_numpy()
+
+    prev_test_max = -1
+    for train_idx, test_idx in splits:
+        assert len(train_idx) > 0 and len(test_idx) > 0
+        assert set(train_idx).isdisjoint(set(test_idx))
+        train_max_rank = int(panel_ranks[train_idx].max())
+        test_min_rank = int(panel_ranks[test_idx].min())
+        test_max_rank = int(panel_ranks[test_idx].max())
+        assert test_min_rank - train_max_rank >= purge_bars + 1
+        if prev_test_max >= 0:
+            assert test_min_rank - prev_test_max >= embargo_bars + 1
+        prev_test_max = test_max_rank
+
+
+def test_cross_sectional_rank_ic_direction_and_edge_cases() -> None:
+    panel = _make_panel(n_days=20)
+    pos = cross_sectional_rank_ic(panel, score_col="score", target_col="fwd_return")
+    assert pos["n_periods"] == 20
+    assert pos["mean_ic"] > 0.7
+    assert pos["ic_ir"] > 1.0
+
+    inv_panel = panel.copy()
+    inv_panel["score"] = -inv_panel["score"]
+    neg = cross_sectional_rank_ic(inv_panel, score_col="score", target_col="fwd_return")
+    assert neg["mean_ic"] < -0.7
+
+    # Constant scores must safely return zeros with no NaNs.
+    const_panel = panel.copy()
+    const_panel["score"] = 1.0
+    zero = cross_sectional_rank_ic(const_panel, score_col="score", target_col="fwd_return")
+    assert zero["mean_ic"] == 0.0 and zero["n_periods"] == 0
+
+
+def test_long_short_bucket_metrics_applies_cost_drag() -> None:
+    panel = _make_panel(n_days=40)
+    low_cost = long_short_bucket_metrics(panel, top_frac=0.33, fee_bps=0.0, spread_bps=0.0)
+    high_cost = long_short_bucket_metrics(panel, top_frac=0.33, fee_bps=25.0, spread_bps=25.0)
+    assert low_cost["avg_turnover"] > 0.0
+    assert high_cost["net_sharpe"] < low_cost["gross_sharpe"]
+    assert high_cost["net_sharpe"] < low_cost["net_sharpe"]
+
+
+def test_deflated_sharpe_ratio_penalizes_multiple_trials() -> None:
+    d1 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=1)
+    d10 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=10)
+    d100 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=100)
+    assert 0.0 <= d100 < d10 < d1 <= 1.0
+    assert deflated_sharpe_ratio(sharpe=0.5, n_obs=2, n_trials=5) == 0.0
+
+
+def test_run_worker_sharding_and_merge_shards(tmp_path: Path) -> None:
+    spec = get_spec()
+    full_configs = spec.default_configs(smoke=False)
+    assert len(full_configs) == 4
+    assert len(shard_configs(full_configs, 0, 2)) == 2
+    assert len(shard_configs(full_configs, 1, 2)) == 2
+
+    export_dir = tmp_path / "dashboard_signals"
+    s0 = run_worker(spec, tmp_path, worker_id=0, num_workers=2, smoke=False, export_dashboard_dir=export_dir)
+    s1 = run_worker(spec, tmp_path, worker_id=1, num_workers=2, smoke=False)
+    assert s0.exists() and s1.exists() and s0 != s1
+
+    merged = merge_shards(tmp_path)
+    assert (tmp_path / "leaderboard.csv").exists()
+    assert len(merged) == 4
+    assert "dsr_multi_trial" in merged.columns
+    assert (merged["n_trials_merged"] == 4).all()
+    assert (export_dir / "rankings_template_synthetic.json").exists()
+    assert (export_dir / "nvda_signals.json").exists()
+
+
+def test_signal_export_v2_compatibility_and_validation(tmp_path: Path) -> None:
+    signals = [
+        {
+            "date": 1735776000 + i * 86400,
+            "price": 100.0 + i,
+            "action": 1 if i % 2 == 0 else 0,
+            "confidence": 0.75,
+            "signal_score": 0.12,
+            "rank_pct": 0.85,
+            "reason": "walk_forward_oos",
+        }
+        for i in range(4)
+    ]
+    research_metrics = {
+        "mean_ic": 0.031,
+        "ic_ir": 0.62,
+        "net_sharpe": 1.24,
+        "dsr": 0.96,
+        "holdout_start": "2025-07-01",
+        "holdout_unlocked": False,
+    }
+
+    for sym, market in (("NVDA", "stocks"), ("BTC-USD", "crypto")):
+        payload = build_signal_export_v2(
+            symbol=sym,
+            interval="1d",
+            exp_id="test_exp",
+            market=market,
+            signals=signals,
+            research_metrics=research_metrics,
+        )
+        # v1 required keys
+        for key in (
+            "symbol",
+            "interval",
+            "last_updated_utc",
+            "model_count",
+            "ensemble_metrics",
+            "leaderboard_aggregate",
+            "signals",
+        ):
+            assert key in payload
+        # v2 additive keys + safe default
+        assert payload["schema_version"] == 2
+        assert payload["exp_id"] == "test_exp"
+        assert payload["market"] == market
+        assert payload["production_ready"] is False
+        assert payload["research_metrics"] == research_metrics
+
+        written = write_signal_export_v2(payload, tmp_path)
+        assert written.name == f"{sym.lower()}_signals.json"
+        loaded = json.loads(written.read_text(encoding="utf-8"))
+        assert loaded["symbol"] == sym
+
+    rankings_path = write_rankings_export(
+        exp_id="test_exp",
+        market="crypto",
+        as_of_utc="2025-06-30T00:00:00Z",
+        rankings_rows=[{"symbol": "BTC-USD", "score": 0.5, "rank_pct": 1.0, "close": 100000.0}],
+        out_dir=tmp_path,
+    )
+    assert rankings_path.exists()
+
+    with pytest.raises(ValueError, match="Invalid dashboard symbol"):
+        build_signal_export_v2(
+            symbol="../bad!",
+            interval="1d",
+            exp_id="test_exp",
+            market="stocks",
+            signals=signals,
+            research_metrics=research_metrics,
+        )
+
+    with pytest.raises(ValueError, match="market must be one of"):
+        ExperimentConfig(exp_id="bad", market="forex", holdout_start="2025-01-01")
