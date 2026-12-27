@@ -4,8 +4,8 @@
 - **Branch:** `exp/crypto-carry-v2`
 - **Data:** reused cached `experiments/crypto_carry_v1/artifacts/panel_1d.parquet` (`2021-01-01` → `2026-11-30`, 56 symbols, 101,158 clean rows, 5,740 zombie rows removed)
 - **Dev Window:** `2021-01-01` → `2025-10-31` (5 expanding purged walk-forward folds, `1,725` daily OOS periods)
-- **Holdout Vault (`>= 2025-11-01`):** **`LOCKED` (untouched)**
-- **Stage 2 Verdict:** **`PASS (3 / 3 PRE-REGISTERED GATES)`** — **`carry_taker_t3_vt15`** cleared `net_sharpe > 1.5` (`+1.541`), `max_drawdown > -35%` (`-21.1%`), and `dsr_multi_trial > 0.95` (`0.9817` across `N = 6`). Ready for explicit user approval to run the **single-shot `--unlock-holdout`** test on `2025-11-01` → `2026-11-30`.
+- **Holdout Vault (`>= 2025-11-01`):** **`UNLOCKED` (single-shot `2026-12-27`, zero retuning afterward)**
+- **Stage 2 Verdict:** **`HOLDOUT PASSED (WITH BETA CAVEAT)`** — All **6/6 trials** printed **`+1.550` to `+2.227` net Sharpe** on the untouched 394-day holdout (`2025-11-01` → `2026-11-29`, where `BTC` fell `-47.9%`). Pre-selected winner **`carry_taker_t3_vt15`** printed **`holdout_net_sharpe = +1.595`** (`+39.5%` net, `max_dd = -12.2%`, `holdout_IC = +0.0181`), beating its dev Sharpe (`+1.541`). **Caveat:** strategy exhibited mild negative `BTC` beta (`-0.151`, `corr = -0.323`), making `+5%` to `+20%` in all 4 BTC-down quarters and losing `-9.0%` during `2026Q3` (`BTC +39.1%`).
 
 ---
 
@@ -62,9 +62,45 @@
 
 ---
 
-## 4. Next Step (Pending Explicit Approval)
-Run the **single-shot `--unlock-holdout`** validation for `carry_taker_t3_vt15` on `2025-11-01` → `2026-11-30`:
-```powershell
-.\.venv\Scripts\python.exe scripts\run_experiment.py --exp experiments.crypto_carry_v2.spec --unlock-holdout --merge-shards
-```
-If holdout confirms positive net Sharpe and matching IC sign, export to `trading-dashboard` Crypto tab (`--export-dashboard data/dashboard_signals`) and scale to `4h` / 100+ coins on your friend's workstation.
+## 4. Single-Shot Holdout Vault Results (`2025-11-01` → `2026-11-29`, 394 Unseen Days)
+
+> **Zero retuning after unlock.** All 6 pre-registered trials were evaluated exactly once.
+
+### All 6 Trials on Untouched Holdout (`5 / 5` bps, 20 bp RT)
+
+| Trial | Dev Net SR | **Holdout Net SR** | Holdout IC | Holdout IC-IR | Periods |
+|---|---:|---:|---:|---:|---:|
+| **`carry_taker_t3_vt15`** *(pre-selected winner)* | `+1.541` | **`+1.595`** | **`+0.0181`** | `+0.106` | 394 |
+| `carry_taker_t3` | `+1.606` | `+1.748` | `+0.0181` | `+0.106` | 394 |
+| `carry_taker_t7_vt15` | `+1.474` | `+1.550` | `+0.0181` | `+0.106` | 394 |
+| `carry_invvol_t3` | `+1.371` | `+2.101` | `+0.0092` | `+0.053` | 394 |
+| `carry_basis_t3` | `+1.308` | `+2.140` | `+0.0207` | `+0.129` | 394 |
+| `carry_distress_t3` | `+1.214` | `+2.227` | `+0.0092` | `+0.053` | 394 |
+
+### Cost Sensitivity — `carry_taker_t3_vt15` (Holdout)
+
+| Tier | Fee / Spread (bps) | Round-Trip (bps) | Gross SR | Net SR | Max DD | Turnover | Cum Ret (Net) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Maker | `2 / 3` | 10 bps | `+2.21` | **`+1.90`** | `-11.4%` | `0.347` | `+49.3%` |
+| Baseline | `5 / 5` | 20 bps | `+2.21` | **`+1.59`** | `-12.2%` | `0.347` | `+39.5%` |
+| Stressed | `10 / 10` | 40 bps | `+2.21` | **`+0.98`** | `-14.1%` | `0.347` | `+21.7%` |
+
+### Quarter-by-Quarter Breakdown — `carry_taker_t3_vt15` (`5 / 5` bps, `BTC` Holdout `-47.9%`)
+
+| Quarter | Net SR | Cum Ret (Net) | Max DD | `BTC` Return | `n` |
+|---|---:|---:|---:|---:|---:|
+| `2025Q4` | **`+3.31`** | **`+19.8%`** | `-8.9%` | `-20.0%` | 61 |
+| `2026Q1` | **`+1.33`** | **`+5.3%`** | `-5.5%` | `-23.5%` | 90 |
+| `2026Q2` | **`+3.29`** | **`+15.6%`** | `-4.0%` | `-12.1%` | 91 |
+| `2026Q3` | `-2.13` | `-9.0%` | `-11.6%` | **`+39.1%`** | 92 |
+| `2026Q4` | **`+2.01`** | **`+4.9%`** | `-2.6%` | `-30.4%` | 60 |
+
+**Holdout beta caveat:** `BTC` beta shifted from **`-0.034`** (dev) to **`-0.151`** (holdout, `corr = -0.323`, `avg_scale = 0.596`). The strategy shines in bear/chop drawdowns and pulls back during sharp risk-on rallies (`2026Q3`).
+
+---
+
+## 5. Next Stage (`crypto_carry_v3` — Workstation Scaling & Beta Neutrality)
+1. **Merge PR #4** into `main` so your friend pulls both the Rich CLI viewer and verified Stage 2 results.
+2. **True beta-neutralization (`crypto_carry_v3`):** hedge residual 30d rolling `BTC` beta to `0.00` (eliminates the `-0.15` short-beta drag during rallies like `2026Q3`).
+3. **Scale on 3990X + 3090 Ti / 3080:** expand to `--interval 4h` and 100+ USD-M perp pairs with GPU LightGBM/XGBoost ranking loss (`rank:pairwise`) and paper-execution slippage tracking before considering live capital (`production_ready` remains `false`).
+4. **Parallel track:** Track 2 (`edgar_diff_v1`) FinBERT + Q4 14B pilot on local RTX 5070 Ti (16 GB `cu128`) or 32B on your friend's 3090 Ti (24 GB).

@@ -98,7 +98,14 @@ def main() -> None:
         render_leaderboard(pd.read_csv(lb_path))
         return
 
-    if args.merge_shards and not args.smoke and args.num_workers == 1 and args.worker_id == 0:
+    if (
+        args.merge_shards
+        and not args.smoke
+        and not args.unlock_holdout
+        and args.export_dashboard is None
+        and args.num_workers == 1
+        and args.worker_id == 0
+    ):
         # Allow merge-only invocation when shards already exist.
         shards_dir = exp_dir / "shards"
         if list(shards_dir.glob("worker_*.csv")):
