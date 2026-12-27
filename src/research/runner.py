@@ -99,6 +99,11 @@ def evaluate_config(
         min_train_periods=min_train,
     )
 
+    extra_cols = [
+        c for c in (config.inverse_vol_col, config.long_block_col) if c and c in dev_df.columns
+    ]
+    keep_cols = ["timestamp", "symbol", "close", "fwd_return", *extra_cols]
+
     oos_frames: list[pd.DataFrame] = []
     for train_idx, test_idx in splits:
         preds = spec.fit_predict(
@@ -107,7 +112,7 @@ def evaluate_config(
             dev_X.iloc[test_idx],
             config,
         )
-        fold_df = dev_df.iloc[test_idx][["timestamp", "symbol", "close", "fwd_return"]].copy()
+        fold_df = dev_df.iloc[test_idx][keep_cols].copy()
         fold_df["score"] = preds.reindex(dev_X.iloc[test_idx].index).to_numpy(dtype=np.float64)
         fold_df["is_holdout"] = False
         oos_frames.append(fold_df)
@@ -135,7 +140,14 @@ def evaluate_config(
             hold_X,
             config,
         )
-        h_scored = holdout_df[["timestamp", "symbol", "close", "fwd_return"]].copy()
+        h_keep_cols = [
+            "timestamp",
+            "symbol",
+            "close",
+            "fwd_return",
+            *[c for c in (config.inverse_vol_col, config.long_block_col) if c and c in holdout_df.columns],
+        ]
+        h_scored = holdout_df[h_keep_cols].copy()
         h_scored["score"] = preds_h.reindex(hold_X.index).to_numpy(dtype=np.float64)
         h_scored["is_holdout"] = True
         h_ic = cross_sectional_rank_ic(h_scored)
@@ -146,6 +158,10 @@ def evaluate_config(
             spread_bps=config.spread_bps,
             long_only=config.long_only,
             periods_per_year=ppy,
+            vol_col=config.inverse_vol_col,
+            long_block_col=config.long_block_col,
+            tranche_days=config.tranche_days,
+            target_vol_ann=config.target_vol_ann,
         )
         holdout_metrics = {
             "holdout_mean_ic": h_ic["mean_ic"],
@@ -164,6 +180,10 @@ def evaluate_config(
         spread_bps=config.spread_bps,
         long_only=config.long_only,
         periods_per_year=ppy,
+        vol_col=config.inverse_vol_col,
+        long_block_col=config.long_block_col,
+        tranche_days=config.tranche_days,
+        target_vol_ann=config.target_vol_ann,
     )
     # Feed per-period (non-annualized) Sharpe to DSR alongside period count.
     sr_per_period = ls["net_sharpe"] / (ppy ** 0.5) if ppy > 0 else 0.0
@@ -180,6 +200,10 @@ def evaluate_config(
         "market": config.market,
         "interval": config.interval,
         "rebalance_step": config.rebalance_step,
+        "tranche_days": config.tranche_days,
+        "inverse_vol_col": config.inverse_vol_col or "",
+        "long_block_col": config.long_block_col or "",
+        "target_vol_ann": config.target_vol_ann if config.target_vol_ann is not None else np.nan,
         "holdout_start": config.holdout_start,
         "holdout_unlocked": bool(unlock_holdout),
         "purge_bars": config.purge_bars,

@@ -7,6 +7,7 @@ from src.research.contract import (
     write_rankings_export,
     write_signal_export_v2,
 )
+from src.research.display import render_leaderboard
 from src.research.runner import (
     evaluate_config,
     merge_shards,
@@ -32,6 +33,7 @@ __all__ = [
     "long_short_bucket_metrics",
     "merge_shards",
     "purged_walk_forward_splits",
+    "render_leaderboard",
     "run_worker",
     "shard_configs",
     "write_rankings_export",

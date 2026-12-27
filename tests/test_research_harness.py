@@ -288,3 +288,55 @@ def test_holdout_rolling_warmup_and_no_fit_leakage() -> None:
     assert row["rebalance_step"] == 3
     assert row["periods_per_year"] == pytest.approx(365.0 / 3.0)
 
+
+def test_render_leaderboard_rich_output() -> None:
+    from rich.console import Console
+
+    from src.research.display import render_leaderboard
+
+    df_locked = pd.DataFrame(
+        [
+            {
+                "exp_id": "crypto_carry_v2",
+                "market": "crypto",
+                "interval": "1d",
+                "rebalance_step": 1,
+                "tranche_days": 3,
+                "inverse_vol_col": "raw_vol_20d",
+                "long_block_col": "long_distress_blocked",
+                "target_vol_ann": 0.15,
+                "holdout_start": "2025-11-01",
+                "holdout_unlocked": False,
+                "fee_bps": 5.0,
+                "spread_bps": 5.0,
+                "params_json": json.dumps({"name": "carry_taker_t3_vt15"}),
+                "mean_ic": 0.0245,
+                "ic_ir": 0.139,
+                "gross_sharpe": 2.05,
+                "net_sharpe": 1.541,
+                "avg_turnover": 0.278,
+                "max_drawdown": -0.211,
+                "cum_return_net": 2.884,
+                "n_trials_merged": 6,
+                "dsr_multi_trial": 0.9817,
+            }
+        ]
+    )
+    con = Console(record=True, width=150, force_terminal=False)
+    out = render_leaderboard(df_locked, console=con)
+    assert "LOCKED >= 2025-11-01" in out
+    assert "carry_taker_t3_vt15" in out
+    assert "3/3 PASS" in out
+
+    df_unlocked = df_locked.copy()
+    df_unlocked["holdout_unlocked"] = True
+    df_unlocked["holdout_mean_ic"] = 0.031
+    df_unlocked["holdout_ic_ir"] = 0.18
+    df_unlocked["holdout_net_sharpe"] = 1.42
+    df_unlocked["holdout_n_periods"] = 390
+    con2 = Console(record=True, width=150, force_terminal=False)
+    out2 = render_leaderboard(df_unlocked, console=con2)
+    assert "UNLOCKED >= 2025-11-01" in out2
+    assert "Holdout Vault Results" in out2
+
+

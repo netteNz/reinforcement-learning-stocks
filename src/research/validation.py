@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import math
 
 import numpy as np
@@ -128,6 +129,24 @@ def cross_sectional_rank_ic(
     }
 
 
+def _bucket_weights(
+    bucket: pd.DataFrame,
+    sign: float,
+    vol_col: str | None,
+) -> dict[str, float]:
+    if bucket.empty:
+        return {}
+    if vol_col is not None and vol_col in bucket.columns:
+        vols = np.clip(bucket[vol_col].to_numpy(dtype=np.float64), 0.01, 0.25)
+        inv_v = 1.0 / vols
+        total = float(inv_v.sum())
+        if total > 0.0 and np.isfinite(total):
+            w_arr = sign * (inv_v / total)
+            return {str(s): float(w) for s, w in zip(bucket["symbol"], w_arr)}
+    eq = sign / len(bucket)
+    return {str(s): eq for s in bucket["symbol"]}
+
+
 def long_short_bucket_metrics(
     scored_panel: pd.DataFrame,
     score_col: str = "score",
@@ -137,44 +156,117 @@ def long_short_bucket_metrics(
     spread_bps: float = 5.0,
     long_only: bool = False,
     periods_per_year: float = 252.0,
+    vol_col: str | None = None,
+    long_block_col: str | None = None,
+    tranche_days: int = 1,
+    target_vol_ann: float | None = None,
+    vol_target_window: int = 20,
 ) -> dict[str, float]:
     """Compute gross/net Sharpe, turnover, drawdown, and higher moments for bucket portfolios.
+
+    Supports optional:
+      - `vol_col`: inverse-volatility weighting within long/short buckets (clipped to [0.01, 0.25])
+      - `long_block_col`: boolean flag excluding distressed symbols from the long bucket only
+      - `tranche_days`: overlapping H-day tranche weight averaging (eliminates rebalance-phase luck)
+      - `target_vol_ann`: strictly lagged trailing-window portfolio vol-targeting (capped at 1.0x)
 
     Uses full L1 one-way traded notional sum(|w_t - w_{t-1}|) * (fee_bps + spread_bps) / 1e4
     so entry/exit/rebalance costs are modeled conservatively without look-ahead.
     """
+    if tranche_days < 1:
+        raise ValueError(f"tranche_days must be >= 1, got {tranche_days}")
     cost_rate = (fee_bps + spread_bps) / 10_000.0
     prev_weights: dict[str, float] = {}
+    prev_ts: pd.Timestamp | None = None
+    tranche_queue: collections.deque[dict[str, float]] = collections.deque(maxlen=tranche_days)
+    unscaled_rets: list[float] = []
     gross_rets: list[float] = []
     net_rets: list[float] = []
     turnovers: list[float] = []
 
-    for _, grp in scored_panel.groupby("timestamp", sort=True):
-        valid = grp[["symbol", score_col, target_col]].replace([np.inf, -np.inf], np.nan).dropna()
+    use_vol = vol_col is not None and vol_col in scored_panel.columns
+    use_block = long_block_col is not None and long_block_col in scored_panel.columns
+    req_cols = ["symbol", score_col, target_col]
+    if use_vol:
+        req_cols.append(vol_col)  # type: ignore[arg-type]
+    if use_block:
+        req_cols.append(long_block_col)  # type: ignore[arg-type]
+
+    target_daily_vol = (
+        target_vol_ann / math.sqrt(periods_per_year)
+        if target_vol_ann is not None and periods_per_year > 0.0
+        else None
+    )
+
+    for ts, grp in scored_panel.groupby("timestamp", sort=True):
+        valid = grp[req_cols].replace([np.inf, -np.inf], np.nan).dropna()
         n = len(valid)
         if n < 2:
             continue
+
+        ts_utc = pd.Timestamp(ts)
+        if ts_utc.tzinfo is None:
+            ts_utc = ts_utc.tz_localize("UTC")
+        if prev_ts is not None and (ts_utc - prev_ts) > pd.Timedelta(days=3):
+            tranche_queue.clear()
+        prev_ts = ts_utc
+
         k = max(1, int(math.floor(n * top_frac)))
-        ordered = valid.sort_values(score_col, ascending=False, kind="mergesort")
-        top = ordered.iloc[:k]
-        weights: dict[str, float] = {str(s): 1.0 / k for s in top["symbol"]}
+        if use_block:
+            blocked_mask = valid[long_block_col].astype(bool)  # type: ignore[index]
+            long_pool = valid.loc[~blocked_mask]
+        else:
+            long_pool = valid
+
+        ordered_long = long_pool.sort_values(score_col, ascending=False, kind="mergesort")
+        k_long = min(k, len(ordered_long))
+        top = ordered_long.iloc[:k_long]
+        top_syms = set(top["symbol"].astype(str))
+
+        raw_weights = _bucket_weights(top, +1.0, vol_col if use_vol else None)
 
         if not long_only:
-            bottom = ordered.iloc[-k:]
-            for s in bottom["symbol"]:
-                sym = str(s)
-                weights[sym] = weights.get(sym, 0.0) - (1.0 / k)
+            ordered_short = valid.sort_values(score_col, ascending=True, kind="mergesort")
+            if len(valid) < k_long + k:
+                ordered_short = ordered_short.loc[~ordered_short["symbol"].astype(str).isin(top_syms)]
+            bottom = ordered_short.iloc[: min(k, len(ordered_short))]
+            short_weights = _bucket_weights(bottom, -1.0, vol_col if use_vol else None)
+            for sym, w in short_weights.items():
+                raw_weights[sym] = raw_weights.get(sym, 0.0) + w
 
-        all_syms = set(prev_weights) | set(weights)
-        turnover = sum(abs(weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
+        tranche_queue.append(raw_weights)
+        if tranche_days > 1:
+            q_len = float(len(tranche_queue))
+            all_q_syms: set[str] = set()
+            for wd in tranche_queue:
+                all_q_syms.update(wd.keys())
+            tranche_weights = {
+                s: sum(wd.get(s, 0.0) for wd in tranche_queue) / q_len for s in all_q_syms
+            }
+        else:
+            tranche_weights = raw_weights
+
+        # Strictly lagged portfolio vol-target (uses ONLY unscaled returns from <= t-1).
+        if target_daily_vol is not None and len(unscaled_rets) >= vol_target_window:
+            realized_vol = float(np.std(unscaled_rets[-vol_target_window:], ddof=1))
+            scale = min(1.0, target_daily_vol / realized_vol) if realized_vol > 1e-12 else 1.0
+        else:
+            scale = 1.0
+
+        final_weights = {s: w * scale for s, w in tranche_weights.items()}
+
+        all_syms = set(prev_weights) | set(final_weights)
+        turnover = sum(abs(final_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
         ret_map = dict(zip(valid["symbol"].astype(str), valid[target_col].astype(float)))
-        gross = sum(w * ret_map.get(s, 0.0) for s, w in weights.items())
+        gross_unscaled = sum(w * ret_map.get(s, 0.0) for s, w in tranche_weights.items())
+        gross = gross_unscaled * scale
         net = gross - turnover * cost_rate
 
         gross_rets.append(gross)
         net_rets.append(net)
         turnovers.append(turnover)
-        prev_weights = weights
+        unscaled_rets.append(gross_unscaled)
+        prev_weights = final_weights
 
     if len(net_rets) < 2:
         return {

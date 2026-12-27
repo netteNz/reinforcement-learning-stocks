@@ -34,6 +34,10 @@ class ExperimentConfig:
     long_only: bool = False
     interval: str = "1d"
     rebalance_step: int = 1
+    tranche_days: int = 1
+    inverse_vol_col: str | None = None
+    long_block_col: str | None = None
+    target_vol_ann: float | None = None
     params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -49,6 +53,10 @@ class ExperimentConfig:
             raise ValueError("n_splits must be >= 1")
         if self.rebalance_step < 1:
             raise ValueError("rebalance_step must be >= 1")
+        if self.tranche_days < 1:
+            raise ValueError("tranche_days must be >= 1")
+        if self.target_vol_ann is not None and self.target_vol_ann <= 0.0:
+            raise ValueError(f"target_vol_ann must be > 0 when set, got {self.target_vol_ann}")
         # Validate ISO date eagerly so vault splits never fail mid-run.
         pd.Timestamp(self.holdout_start, tz="UTC")
 
