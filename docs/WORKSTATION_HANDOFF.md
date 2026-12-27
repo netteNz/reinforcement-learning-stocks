@@ -47,6 +47,9 @@ python -c "import torch; print(torch.cuda.device_count(), [torch.cuda.get_device
 ```bash
 python scripts/run_experiment.py --exp experiments._template.spec --smoke --merge-shards
 pytest tests/test_research_harness.py -q
+
+# Render an existing leaderboard with the Rich CLI viewer
+python scripts/run_experiment.py --exp crypto_carry_v2 --view-only
 ```
 
 Clean up smoke artifacts when done: `rm -rf experiments/_template/shards experiments/_template/leaderboard.csv`.
@@ -85,9 +88,14 @@ Recommended GPU assignment:
    - `fit_predict(train_X, train_y, test_X, config) -> pd.Series`
 4. Keep `--unlock-holdout` **OFF** during exploration. Unlock it **once** for the final pre-registered candidate.
 
-Pre-registered starter briefs already in the repo:
-- Track 1: `experiments/crypto_carry_v1/HYPOTHESIS.md`
-- Track 2: `experiments/edgar_diff_v1/HYPOTHESIS.md`
+### Current Experiment Status & Workstation Queue
+
+| Experiment | Status | Notes |
+|---|---|---|
+| `crypto_carry_v1` | Completed (`PR #3`) | Cached 56-coin USD-M perp panel (`2021-01` → `2026-11`) and alpha-trap diagnostics |
+| `crypto_carry_v2` | **Holdout Passed** (`PR #4`) | `carry_taker_t3_vt15`: `+1.595` net Sharpe, `+39.5%` net, `-12.2%` max DD on 394-day holdout; caveat: `-0.151` `BTC` beta (`2026Q3` `-9.0%`) |
+| `crypto_carry_v3` | **Next Workstation Target** | 30d rolling `BTC`-beta hedge to `0.00`, `--interval 4h`, 100+ USD-M perp pairs, GPU `rank:pairwise` |
+| `edgar_diff_v1` | **Pinned Local Pilot → Scale-Out** | 25–50 stock local pilot first, then 500+ ticker scale-out on 3990X + 3090 Ti / 3080 (`experiments/edgar_diff_v1/HYPOTHESIS.md`) |
 
 ---
 

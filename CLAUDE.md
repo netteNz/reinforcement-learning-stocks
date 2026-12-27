@@ -1,25 +1,21 @@
 # Claude Instructions for RL Stocks Trading Bot
 
-**Project:** Reinforcement Learning Trading Bot (Multi-seed SAC/PPO Ensemble)  
-**Last Updated:** 2026-12-26  
+**Project:** Reinforcement Learning Trading Bot / Isolated Quant Research Harness  
+**Last Updated:** 2026-12-27  
 **Python Environment:** `.venv/` (use `.venv/Scripts/python` on Windows, `.venv/bin/python3` on macOS/Linux)
 
 ---
 
 ## Quick Project Summary
 
-A sophisticated **multi-seed RL ensemble trading system** that generates buy/sell signals for tech equities (NVDA, AMD, MU, etc.) using:
-- **Binary PPO** agents trained via Stable Baselines3
-- **Walk-forward backtesting** with train/val/test splits
-- **Streamlit dashboard** for signal analysis and experiment tuning
-- **6-gate promotion framework** for model quality validation
-- **Exit manager** for position management rules
+A **multi-seed RL ensemble trading system** (legacy track, closed) alongside an active **isolated cross-sectional quant research harness (`src/research/`)** with purged walk-forward CV, multi-trial DSR, dual-GPU sharding, and TradeView v2 export.
 
-**Current Status (2026-12-26):**
+**Current Status (2026-12-27):**
 - **0 tickers are `production_ready: true`** in `staging/models/ensemble_config.json` (NVDA, AMD, MU, AMZN, GOOGL are `false`; AAPL is `"monitor"`).
 - **Single-stock PPO training and daily price-signal search are CLOSED** after Stages 1–3 (`sessions/session-2026-12-10-s1-s3-conclusions.md`).
 - **Equity market-timing (200-day SMA trend rule, `halfway` buy-back rule, recovery rules) is PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`).
-- **Current focus:** Track A personal portfolio allocation (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`).
+- **Active research harness (`src/research/`):** Track 1 (`crypto_carry_v2`, `experiments/crypto_carry_v2/REPORT.md`) cleared 3/3 dev gates and passed the single-shot 394-day holdout (`carry_taker_t3_vt15`: `+1.595` net Sharpe, `-12.2%` max DD, caveat: `-0.151` `BTC` beta).
+- **Pinned open roadmap:** 1) Track 2 `edgar_diff_v1` local pilot (`experiments/edgar_diff_v1/HYPOTHESIS.md`), 2) `crypto_carry_v3` beta-neutral workstation scale-out, 3) US-venue carry validation (Hyperliquid / dYdX v4), 4) TradeView v2 UI integration. See `PROJECT_STATE.md` and `docs/WORKSTATION_HANDOFF.md`.
 - **`EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready`:** raises `RuntimeError` for `production_ready: false` (or unset/`null`) unless `allow_unvalidated=True` is explicitly passed for offline diagnostics.
 
 ---
