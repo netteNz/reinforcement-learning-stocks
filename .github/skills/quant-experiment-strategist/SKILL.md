@@ -14,6 +14,8 @@ description: >
 
 # Quant Experiment Strategist
 
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training and daily price-signal search are **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), equity market-timing is **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`), and active work is Track A personal portfolio policy (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`). `EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready` and raises `RuntimeError` for `false`/unset unless `allow_unvalidated=True` is passed for offline diagnostics. Preserved as reusable experiment-design reference if RL work resumes.
+
 Turn a validated research question into a controlled, execution-ready experiment batch.
 
 ## Objective
@@ -23,16 +25,15 @@ Design the next batch of experiments so the maximum information is extracted wit
 
 ## Architecture Ground Truth (read before designing anything)
 
-**Current gold standard:** Binary PPO — `--binary-actions` + `--min-hold-bars 3`  
-**SAC status:** Legacy. NVDA and AMD champions were trained on SAC; both flagged for Binary PPO retrofit.  
-**DO NOT design SAC sweeps** unless the explicit goal is a head-to-head comparison against an existing SAC champion for retrofit validation.
+**Algorithm:** Binary PPO / `sb3_contrib.MaskablePPO` (`--binary-actions`, optional `--use-action-masking`, `--use-cooldown-obs`).  
+**SAC status:** Legacy / deprecated. **No tickers are currently promoted** (`0` `production_ready: true` in `staging/models/ensemble_config.json`).  
+**DO NOT design SAC sweeps** unless explicitly requested for a historical comparison.
 
-### Why Binary PPO is the Gold Standard
-PPO + `--binary-actions` (long/flat only, no continuous sizing) + `--min-hold-bars 3` solves two core failure modes that killed SAC on mega-caps:
-- **Whipsaw noise:** Continuous SAC traded every bar; transaction cost leakage collapsed returns.
-- **Inaction bias (Sortino-trained SAC):** Model learned "do nothing" was safer. Binary hold constraint breaks this.
-
-GOOGL (+0.66 alpha), AMZN (+0.11), MU (+0.15) all revived exclusively via this switch.
+### Observation Space & Min-Hold Notes
+- `RAW_MARKET_COLS` = **10** market columns (`use_stationary_features=False`).
+- `STATIONARY_COLS` = **14** market columns (`use_stationary_features=True`).
+- `NEWS_COLS` = **8** optional sentiment columns.
+- **`--min-hold-bars` is ticker-specific — do NOT hardcode `3`:** NVDA and the Aug 2026 AMD recovery both required `--min-hold-bars 1` because `3` induced cash collapse (`0%` trade rate). Ablate `1` vs `3` explicitly when relevant.
 
 ---
 
@@ -65,22 +66,31 @@ experiments.py (sweep)
     --seeds 3,7,13,21,42 `
     --execution-mode next_bar `
     --binary-actions `
-    --min-hold-bars 3 `
+    --use-action-masking `
+    --use-cooldown-obs `
+    --min-hold-bars 1 `
     --max-weight-delta-per-step 0.10 `
     --use-stationary-features `
+    --realistic-execution `
+    --phase1-telemetry `
     --n-envs 4 `
     --run-label "<sweep_label>" `
     --append
 ```
 
-**Non-negotiable flags:**
+**Key flags (`src/experiments.py`):**
 
 | Flag | Value | Reason |
 |---|---|---|
-| `--binary-actions` | (flag) | Enables long/flat discrete action space — core Binary PPO constraint |
-| `--min-hold-bars` | `3` | Minimum cooldown between flips; prevents whipsaw |
+| `--binary-actions` | (flag) | Long/flat discrete action space |
+| `--use-action-masking` | (flag) | Enables `sb3_contrib.MaskablePPO` with `action_masks()` |
+| `--use-cooldown-obs` | (flag) | Appends active cooldown boolean to observation |
+| `--min-hold-bars` | `1` or `3` | Ticker-specific (`3` caused NVDA/AMD cash collapse; `1` recovered both) |
 | `--max-weight-delta-per-step` | `0.10` | Position size cap; removing causes 99%+ trade rate |
-| `--use-stationary-features` | (flag) | All new sweeps use 27-feature stationary obs space |
+| `--use-stationary-features` | (flag) | 14-column `STATIONARY_COLS` market features (vs 10-col `RAW_MARKET_COLS`) |
+| `--realistic-execution` | (flag) | Opt-in rebalance-band + realized-exposure execution (off = legacy path) |
+| `--phase1-telemetry` | (flag) | Writes actor logits/entropy/value/forced-hold logs to `data/audit/phase1_runs/` |
+| `--train-zero-friction` | (flag) | Optional diagnostic: zero-friction training, realistic-friction eval |
 | `--append` | (flag) | Never overwrite leaderboard |
 | `--seeds` | ≥ 5 seeds | CV is meaningless below 5 seeds |
 
@@ -93,45 +103,43 @@ python scripts/evaluate_sweep.py --leaderboard data/experiment_leaderboard.csv -
 
 ---
 
-## Ticker Status Reference
+## Ticker Status Reference (`staging/models/ensemble_config.json`, 2026-12-26)
 
-| Ticker | Status | Architecture | Alpha vs QQQ | Notes |
-|--------|--------|--------------|--------------|-------|
-| NVDA | Promoted | SAC → PPO Retrofit pending | +0.41 | Seeds 7, 13; raw 10-feature obs |
-| AMD | Promoted | SAC → PPO Retrofit pending | +1.37 | Seeds 7, 13; stationary 27-feature |
-| GOOGL | Promoted | Binary PPO | +0.66 | Seed 13 |
-| AMZN | Promoted | Binary PPO | +0.11 | Stage 1 v2 |
-| MU | Promoted | Binary PPO | +0.15 | Stage 1 v2 |
-| AAPL | Re-screening | Binary PPO | — | Pending; was blocked on leakage audit |
-| ALAB | Future | XGB/RF | — | Re-screen mid-2027 (~1500+ rows) |
-
-**NVDA/AMD SAC note:** Both champions pass all gates and remain in the ensemble. Retrofit is stabilization, not emergency replacement.
+| Ticker | `production_ready` | Notes |
+|--------|--------------------|-------|
+| NVDA | `false` | Stage 1 review (`NOT VALIDATED`, 2026-12-10); blocked entries inflated legacy Sharpe |
+| AMD | `false` | Collapsed to cash (`test_trade_rate=0.0`, 2026-07-06); Aug 2026 `min_hold_bars=1` recovery not re-promoted |
+| MU | `false` | Stage 1 review (`DEMOTE`, 2026-12-10); long 99.1% of bars, lost to buy-and-hold |
+| AMZN | `false` | Orphaned `run_label` (`sweep_amzn_stage1_v2`, 0 leaderboard rows); previously `DEFERRED` |
+| GOOGL | `false` | Orphaned `run_label` (`googl_ppo_pilot`, 0 leaderboard rows); previously `DEFERRED` |
+| AAPL | `"monitor"` | Borderline marginal alpha (not `true`) |
+| ALAB | — | Deferred / insufficient training rows |
 
 ---
 
-## 6-Gate Promotion Framework
+## 6-Gate Promotion Framework (`scripts/evaluate_sweep.py`)
 
 All 6 gates required for promotion. Primary evaluation tool: `evaluate_sweep.py` (cross-seed).
-`experiments.py` also runs per-run gates (single seed), but those are not sufficient alone.
+`experiments.py` also runs per-run gates (single seed), which are not sufficient alone.
 
 | Gate | Metric | Threshold | Notes |
 |------|--------|-----------|-------|
-| G1 | `test_actionable_accuracy` | >= 0.525 | Lowered for Binary models |
-| G2 | `test_trade_win_rate` | >= 0.50 | Lowered for Binary models |
-| G3 | `test_alpha_vs_qqq` | >= 0.0005 | Alpha-first |
+| G1 | `test_actionable_accuracy` | >= 0.53 | Exact `GATES` threshold in `scripts/evaluate_sweep.py` |
+| G2 | `test_trade_win_rate` | >= 0.52 | Exact `GATES` threshold in `scripts/evaluate_sweep.py` |
+| G3 | `test_alpha_vs_qqq` | >= 0.00 | Exact `GATES` threshold in `scripts/evaluate_sweep.py` |
 | G4 | `|val_acc - test_acc|` | <= 0.05 | Drift check |
-| G5 | `test_return_cv_by_config` (clean seeds only) | < 0.50 | Active seeds only; Sharpe > 0, trade_rate > 10% |
-| G6 | `test_trade_rate` | [0.40, 1.00] | Relaxed; 90%+ OK for momentum hold regimes |
+| G5 | `test_return_cv_by_config` (clean seeds only) | < 0.50 | Active seeds only: `Sharpe > 0`, `trade_rate > 10%` |
+| G6 | `test_trade_rate` | [0.40, 0.80] | Overridable via `--g6-min-trade-rate` / `--g6-max-trade-rate` |
 
-**G5 note:** CV computed over active seeds only. Collapsed seeds inflate raw CV. `evaluate_sweep.py` reports `clean_cv` — always use that, not raw CV.
+**G5 note:** CV computed over active seeds only. Collapsed seeds inflate raw CV. `evaluate_sweep.py` reports `clean_cv` — always use that, not raw CV. Note that `evaluate_sweep.py` line 277 still prints `Configs with 5/5 gates` even though all 6 gates are evaluated.
 
-**CLI gate defaults differ from evaluate_sweep thresholds.** The `--promote-min-test-actionable` etc. flags in `experiments.py` control single-run promotion only. The authoritative 6-gate check is always `evaluate_sweep.py`.
+**CLI gate defaults differ slightly from `evaluate_sweep.py` for G5 (`--promote-max-test-cv` defaults to `1.0`).** The authoritative 6-gate check is always `evaluate_sweep.py`.
 
 ---
 
-## Exit Signal Layer Status
+## Exit Signal Layer Status (Archived / Closed)
 
-`src/exit_manager.py` is **implemented**. Rules available: `confidence`, `trailing_stop`, `profit_take`, `time`, `composite`. This is not deferred — it is ready for backtesting integration. Next step: backtest on NVDA test split before enabling in dashboard. See `EXIT_SIGNAL_TODO.md`.
+`src/exit_manager.py` and `tests/test_exit_manager.py` are implemented. Exit signal backtests lost to computed buy-and-hold on NVDA, AMD, and MU (`sessions/session-2026-12-10-s1-s3-conclusions.md`), so this track is **archived/closed**. Do not wire exit models into live trading without a new validated strategy.
 
 ---
 
@@ -163,12 +171,13 @@ For each experiment specify:
 
 ### Step 4 — Define success and failure interpretation
 
-**Universal success criteria:**
-- G6: trade rate in [0.40, 1.00]
-- G5: clean CV < 0.50
-- G3: alpha >= 0.0005 vs QQQ
-- G1: actionable accuracy >= 0.525
+**Universal success criteria (`scripts/evaluate_sweep.py`):**
+- G1: actionable accuracy >= 0.53
+- G2: trade win rate >= 0.52
+- G3: alpha >= 0.00 vs QQQ
 - G4: val/test drift <= 0.05
+- G5: clean CV < 0.50 (active seeds only)
+- G6: trade rate in [0.40, 0.80] (overridable via `--g6-min-trade-rate` / `--g6-max-trade-rate`)
 
 **Known failure patterns:**
 
@@ -231,9 +240,9 @@ Every response must include:
 ## Constraints (non-negotiable)
 
 - Never omit `--binary-actions` from any Binary PPO sweep command
-- Never omit `--min-hold-bars 3` from any Binary PPO sweep command
+- Always set `--min-hold-bars` explicitly (ablate `1` vs `3`; do not blindly force `3` — it collapsed NVDA/AMD to cash)
 - Never omit `--max-weight-delta-per-step 0.10` from any sweep command
-- Never omit `--use-stationary-features` from any sweep command
+- Always specify `--use-stationary-features` explicitly when matching/testing the 14-col `STATIONARY_COLS` obs space
 - Never omit `--append` from any sweep command
 - Always be explicit about `--n-envs`; never rely on the default of 8 until FD leak is confirmed patched
 - Never promote with < 5 seeds

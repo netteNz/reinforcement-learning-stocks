@@ -1,16 +1,12 @@
 ---
 name: wave-aware-refinement-fallback
 description: 'Use when refining Binary PPO trading strategies with Elliott-style wave awareness, cleaner exits, telemetry-first diagnostics, and a conservative fallback path if wave features do not improve expectancy.'
-version: 1.0.0
-capabilities:
-  - wave-aware-feature-design
-  - fallback-exit-rules
-  - telemetry-first-diagnostics
-  - low-friction-recovery-planning
-  - expectancy-preserving-validation
+user-invocable: true
 ---
 
 ## Overview
+
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training, daily price-signal search, and Exit Signal Phase 3 are **CLOSED/ARCHIVED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), and active work is Track A personal portfolio policy (`docs/INVESTMENT_POLICY.md`). Preserved as reusable fallback-design reference if RL research resumes.
 
 The `wave-aware-refinement-fallback` skill packages the workflow used to refine a Binary PPO trading system when the current policy is too buy-skewed, exit-light, or constrained by min-hold friction. It translates the chat’s working hypothesis into a reusable process: add wave-aware structure only if it improves measured behavior, and fall back to a simpler conservative exit stack if it does not.
 
@@ -19,10 +15,10 @@ This skill is intended for cases where the strategy looks promising on paper but
 ## Dependencies
 
 To execute this skill, the agent should have access to:
-* **Policy telemetry:** logits before masking, action probabilities, entropy traces, advantage estimates, and critic value outputs.
-* **Environment state:** `min_hold_bars`, cooldown flags, `ExitManager` state, and realized reward components.
-* **Experiment artifacts:** leaderboards, sweep outputs, audit CSVs, and config files for NVDA, AMD, and MU.
-* **Training code:** environment, experiments, and exit-rule wiring for Binary PPO and action masking.
+* **Policy telemetry:** `--phase1-telemetry` outputs in `data/audit/phase1_runs/{run_label}/seed{seed}/` (logits before masking, action probabilities, entropy traces, advantage estimates, and critic value outputs).
+* **Environment state:** `min_hold_bars`, `--use-cooldown-obs`, `ExitManager` (`src/exit_manager.py`), and realized reward components (`src/trading_env.py`).
+* **Experiment artifacts:** `data/experiment_leaderboard.csv`, `data/experiment_leaderboard_history.csv`, audit CSVs, and `staging/models/ensemble_config.json`.
+* **Training code:** `src/trading_env.py`, `src/experiments.py`, `src/exit_manager.py`, and `scripts/backtest_exit_rules.py`.
 
 ## Technical Workflow
 
@@ -124,8 +120,8 @@ When invoked, the skill returns a concise refinement plan with these sections (i
 
 ## Iteration Notes / Ambiguities
 
-- Clarify which tickers are in-scope (e.g., NVDA, AMD, MU) when running the workflow.
-- Confirm the canonical `ExitManager` API to wire proposed exit rules into experiments.
-- Decide whether to persist temporary feature variants in `staging/` or `experiments/`.
+- Clarify which tickers are in-scope (note: **0 tickers** are currently `production_ready: true` in `staging/models/ensemble_config.json`).
+- Canonical `ExitManager` implementation lives at `src/exit_manager.py` (with tests in `tests/test_exit_manager.py`); experiment wiring lives in `src/experiments.py` and `scripts/backtest_exit_rules.py`.
+- Confirm whether temporary feature variants should be written under `staging/` or kept isolated on a feature branch before running any sweep.
 
-If any of the above are unclear, ask the user which tickers, branches, or ExitManager bindings to use before executing changes.
+If scope or feature-storage choices are unclear, ask the user before executing changes.

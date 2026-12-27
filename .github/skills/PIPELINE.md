@@ -1,5 +1,7 @@
 # Trading Research Pipeline
 
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training and daily price-signal search are **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), equity market-timing is **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`), and active work is Track A personal portfolio policy (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`). `EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready` and raises `RuntimeError` for `false`/unset unless `allow_unvalidated=True` is passed for offline diagnostics. Skills below are preserved as reusable methodology if RL research resumes.
+
 ## Core Principle
 
 This repository follows a **signal-first, RL-second** workflow.
@@ -177,6 +179,22 @@ Every skill should end with:
   - artifact 1
   - artifact 2
 - comparability_note: Low / Medium / High + reason
+
+---
+
+## All Skills Index
+
+| Skill | Role | Status (2026-12-26) |
+|-------|------|---------------------|
+| `strategy-refinement-analyst` | Judge completed sweep batches and route the next step | Reusable reference (RL track closed) |
+| `reward-architect` | Diagnose RL reward misalignment and design reward variants | Reusable reference (RL track closed) |
+| `quant-experiment-strategist` | Turn a validated research question into a controlled experiment batch | Reusable reference (RL track closed) |
+| `backtest-auditor` | Audit evaluation pipelines for leakage, metric validity, realism, and comparability | Reusable reference |
+| `environment-realism-auditor` | Audit execution, cost, impact, temporal, and sizing realism | Reusable reference |
+| `quant-refinement-engineer` | Refactor env/training code and run differential experiments with telemetry | Reusable reference (RL track closed) |
+| `wave-aware-refinement-fallback` | Optional wave-aware feature refinement with conservative fallback | Reusable reference (RL track closed) |
+| `live-execution-analyst` | Pre-deployment/live drift, latency, slippage, and contract auditing | Dormant (0 `production_ready` tickers) |
+| `ui-ux-signal-analytics` | Design and improve `src/dashboard/` UI/UX for quant research workflows | Reusable reference |
 
 ---
 

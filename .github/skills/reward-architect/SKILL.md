@@ -1,20 +1,23 @@
 ---
 name: reward-architect
-description: 'Diagnose RL reward misalignment, reward hacking, and economic objective drift for SAC agents. Use when gate failures or agent behavior suggest reward miscalibration. Adapted for the 6-gate promotion framework, max_weight_delta structural fix, and known reward component risks in this codebase.'
+description: 'Diagnose RL reward misalignment, reward hacking, and economic objective drift for Binary PPO / MaskablePPO agents. Use when gate failures or agent behavior suggest reward miscalibration. Adapted for the 6-gate promotion framework, max_weight_delta structural fix, and known reward component risks in this codebase.'
 argument-hint: 'What reward failure mode, gate failure, or behavior anomaly should be diagnosed? (e.g. alpha gate failing despite good accuracy, AMD CV instability, direction_scale look-ahead risk)'
 user-invocable: true
 ---
 
 # Reward Architect
 
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training and daily price-signal search are **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), equity market-timing is **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`), and active work is Track A personal portfolio policy (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`). `EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready` and raises `RuntimeError` for `false`/unset unless `allow_unvalidated=True` is passed for offline diagnostics. Preserved as reusable reference if RL work resumes.
+
 Diagnose whether the RL reward system is teaching economically correct behavior.
 
 ## Objective
-Improve reward design so the SAC agent learns behavior that is economically meaningful, robust, and survives out-of-sample evaluation.
+Improve reward design so the Binary PPO / `MaskablePPO` agent learns behavior that is economically meaningful, robust, and survives out-of-sample evaluation.
 
 ## Project Context (read before diagnosing)
-- **Algorithm:** SAC. Reward computed in `TradingEnv._compute_reward` in `src/trading_env.py`.
-- **Execution:** `next_bar` mode. Reward must reference only prices available at or before bar T's close.
+- **Algorithm:** Binary PPO / `sb3_contrib.MaskablePPO` (SAC is legacy/deprecated). Reward computed in `TradingEnv._compute_reward` in `src/trading_env.py`.
+- **Execution:** `next_bar` mode (plus opt-in `--realistic-execution` and Almgren-Chriss impact via `src/market_impact.py`). Reward must reference only prices available at or before bar T's close.
+- **Diagnostic cost/telemetry flags in `src/experiments.py`:** `--reward-ignore-transaction-cost` (exclude fees/penalties from reward shaping only), `--train-zero-friction` (zero-friction training, realistic-friction eval), and `--phase1-telemetry` (logs logits/entropy/value/forced-hold hits to `data/audit/phase1_runs/`).
 - **Known reward components and risks:**
 
 | Component | Parameter | Risk |
@@ -29,7 +32,7 @@ Improve reward design so the SAC agent learns behavior that is economically mean
 
 - **The overtrade root cause is NOT a reward problem.** It was a structural cap issue (`max_weight_delta_per_step=0.0`). Do not recommend increasing turnover penalty as a fix for 99%+ trade rates — set the cap instead.
 - **Reward penalty tuning is only effective after `max_weight_delta=0.10` is set.** Without the cap, the return signal dominates all penalties regardless of scale.
-- **NVDA champion config (reference baseline):**
+- **Historical reference config (NOT currently `production_ready`):**
   ```
   reward_mode: sharpe
   reward_hold_penalty_scale: 0.01
@@ -79,9 +82,9 @@ print(src)
 
 ### 3. Check reward-to-objective alignment
 Evaluate whether current reward config produces:
-- Trade rate in 60–75% band (Gate 6) — if not, cap is the fix, not penalty scaling
-- Positive test alpha vs QQQ (Gate 3) — if failing despite cap set, check if direction term is dominating
-- CV < 1.0 across seeds (Gate 5) — if CV > 4.0, reward config may not fit the ticker's dynamics
+- Trade rate in `[0.40, 0.80]` (Gate 6 in `scripts/evaluate_sweep.py`; target band `0.60–0.75`) — if not, check `max_weight_delta_per_step` and `min_hold_bars` before penalty scaling
+- Non-negative test alpha vs QQQ (Gate 3: `>= 0.00`) — if failing despite cap set, check if direction term is dominating
+- Clean CV `< 0.50` across active seeds (Gate 5) — requires ≥ 5 seeds
 
 ### 4. Detect reward hacking risks
 - **Action bonus exploitation:** If `reward_action_bonus_scale` is high relative to return scale, agent trades to collect bonuses not returns
@@ -149,6 +152,5 @@ reward_turnover_penalty_scale: 0.05
 - Never recommend increasing turnover penalty to fix overtrade — set the cap
 - Never diagnose reward misalignment before confirming `max_weight_delta` is set
 - Never recommend reward variants when direction term look-ahead is unresolved
-- Never recommend RL reward work for AAPL until leakage audit clears
-- Prefer removing reward components over adding new ones
-- AMD CV > 4.0 is an environment fit issue — do not treat as reward miscalibration without more evidence
+- Never recommend RL reward work while Stage 1 predictive evidence is unproven (`signal_weak`)
+- Do not treat `min_hold_bars` deadlocks (e.g., Aug 2026 AMD cash collapse under `min_hold_bars=3`) as pure reward miscalibration without checking `--phase1-telemetry` first

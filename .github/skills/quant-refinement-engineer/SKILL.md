@@ -1,31 +1,26 @@
 ---
-id: quant-refinement-engineer
-name: Quantitative Refinement & Experimentation Engineer
-description: Technical framework for refactoring RL environments, designing differential trading experiments, and running cross-platform verification pipelines to eliminate algorithmic rot and reward hacking.
-version: 1.0.0
-capabilities:
-  - environment-mutation-protocols
-  - differential-experiment-design
-  - cross-platform-pipeline-execution
-  - maskable-ppo-integration
-  - gate-repromotion-validation
+name: quant-refinement-engineer
+description: Technical framework for auditing and refactoring RL environments, designing differential trading experiments, and running cross-platform verification pipelines with Phase 1 telemetry and MaskablePPO.
+user-invocable: true
 ---
 
 ## Overview
 
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training and daily price-signal search are **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), equity market-timing is **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`), and active work is Track A personal portfolio policy (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`). `EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready` and raises `RuntimeError` for `false`/unset unless `allow_unvalidated=True` is passed for offline diagnostics. Preserved as reusable reference if RL work resumes.
+
 The `quant-refinement-engineer` skill translates diagnostic algorithmic audits (such as policy collapse, value overestimation, and reward hacking) into precise codebase mutations, rigorous experimental designs, and executable CLI pipelines. 
 
-This skill ensures that environment modifications (e.g., removing action loops, enforcing economic drag, and integrating action masking) are executed systematically across platforms (Windows/macOS), keeping champion models (NVDA, AMD, MU) aligned with strict institutional-grade validation baselines before production promotion.
+This skill ensures that environment modifications (e.g., removing action loops, enforcing economic drag, and verifying action masking) are executed systematically across platforms (Windows/macOS), keeping candidate models aligned with strict validation baselines before any promotion.
 
 ---
 
 ## Dependencies
 
 To execute this skill, the agent must have access to:
-* **Core Environment Code:** Python source files managing the simulation layer (`src/trading_env.py`, `src/exit_manager.py`).
-* **Configuration Layer:** Centralized hyperparameter and environment profiles (`configs/ensemble_config.json`, `configs/training_sweep.yaml`).
-* **Execution Toolkit:** Virtual environment entry points, build automation tools, and ML tracking systems (TensorBoard, Weights & Biases).
-* **Extended Libraries:** Deep reinforcement learning frameworks supporting discrete action masking (e.g., `stable-baselines3`, `sb3-contrib`).
+* **Core Environment Code:** Python source files managing the simulation layer (`src/trading_env.py`, `src/exit_manager.py`, `src/market_impact.py`, `src/experiments.py`).
+* **Configuration Layer:** Canonical ensemble configuration (`staging/models/ensemble_config.json`) and experiment CLI flags (`src/experiments.py`).
+* **Telemetry & Evaluation:** Phase 1 telemetry (`--phase1-telemetry` writing to `data/audit/phase1_runs/{run_label}/seed{seed}/`) and `scripts/evaluate_sweep.py`.
+* **Extended Libraries:** Deep reinforcement learning frameworks supporting discrete action masking (`stable-baselines3`, `sb3-contrib`).
 
 ---
 
@@ -33,31 +28,17 @@ To execute this skill, the agent must have access to:
 
 The agent must execute engineering and experimentation tasks across four distinct operational phases:
 
-### 1. Environment Codebase Mutation Protocols
-The agent will systematically execute code refactoring within `src/trading_env.py` and configuration updates to eliminate environment loopholes.
-* **Economic Drag Enforcement:** Locate the reward generation loop. Hardcode or map parameters to ensure transaction penalties, spread costs, and borrow costs are directly deducted from the step reward:
-  ```python
-  # Target implementation framework within TradingEnv.step()
-  reward_ignore_transaction_cost = False
-  ```
+### 1. Environment Codebase Mutation & Audit Protocols
+The agent audits or refactors `src/trading_env.py` and CLI wiring in `src/experiments.py` to eliminate environment loopholes.
+* **Economic Drag Enforcement:** Confirm transaction penalties, spread costs, slippage, and optional Almgren-Chriss impact (`src/market_impact.py`) are deducted in execution and reward paths (`--reward-ignore-transaction-cost` and `--train-zero-friction` are opt-in diagnostic flags, default `False`).
+* **Action Bonus Excision:** Eliminate structural reward-hacking loops by setting `--reward-action-bonus-scale 0.0` when auditing churn and verifying `--max-weight-delta-per-step` is non-zero.
+* **Cooldown Observation (`use_cooldown_obs`):** **Already implemented** in `src/trading_env.py` and exposed via `--use-cooldown-obs` in `src/experiments.py`. Verify the normalized cooldown flag ($0.0$ or $1.0$) matches the checkpoint's observation layout during both training and evaluation.
 
-* **Action Bonus Excision:** Eliminate structural reward-hacking loops by removing positive constants tied purely to trade execution flags. Swap out transaction bonuses for a turnover penalty scalar.
-* **Observation Space Expansion:** Append the `cooldown_active` boolean flag (from the Min-Hold tracker) as a normalized scalar ($0.0$ or $1.0$) to the observation vector array so the model natively registers structural temporal constraints.
+### 2. Action Masking (`MaskablePPO`)
 
-### 2. Action Masking Implementation (`MaskablePPO`)
-
-To resolve constraint friction and lag spikes caused by hard environment blocks (like the 3-bar hold on AMD), the agent must convert the model routing from standard PPO to an explicit action-masked framework.
-
-* **Mask Generation Function:** Implement an explicit `action_masks()` method inside `TradingEnv`:
-```python
-def action_masks(self) -> np.ndarray:
-    # Returns a boolean array indicating valid actions
-    # e.g., if min-hold is active, invalid actions are masked out (False)
-    return np.array([True, False]) if self.cooldown_active else np.array([True, True])
-```
-
-
-* **Algorithm Adaptation:** Upgrade training execution scripts to swap `stable_baselines3.PPO` for `sb3_contrib.MaskablePPO`, preventing the model from building up toxic latent disadvantage values ($\hat{A}_t \ll 0$) on restricted frames.
+`action_masks()` and `sb3_contrib.MaskablePPO` routing are **already implemented** in `src/trading_env.py` and `src/experiments.py` (`--use-action-masking`). When auditing or modifying them:
+* **Mask Generation Function:** Verify `TradingEnv.action_masks()` aligns with `min_hold_bars` and cooldown state across both training and evaluation wrappers.
+* **Algorithm Adaptation:** Verify `--use-action-masking` selects `sb3_contrib.MaskablePPO` consistently in training and `src/ensemble.py` loading.
 
 ### 3. Differential Experiment Design
 
@@ -96,37 +77,37 @@ Provide explicit terminal code blocks structured cleanly for easy copy-pasting.
 #### 🌐 macOS / Linux (Zsh & Bash Terminal-Centric Workflow)
 
 ```bash
-# 1. Navigate to repository root and activate virtual environment
-cd /path/to/your/algorithmic-trading-repo
+# 1. Activate virtual environment
 source .venv/bin/activate
 
-# 2. Verify dependencies include the maskable environment packages
-pip install sb3-contrib
+# 2. Execute controlled experiment sweep via src/experiments.py with Phase 1 telemetry
+.venv/bin/python3 src/experiments.py --ticker amd --seeds 3,7,13,21,42 \
+  --execution-mode next_bar --binary-actions --use-action-masking --use-cooldown-obs \
+  --use-stationary-features --min-hold-bars 1 --max-weight-delta-per-step 0.10 \
+  --realistic-execution --phase1-telemetry --n-envs 4 \
+  --run-label amd-masked-ppo-diag --append
 
-# 3. Execute individual target model experiment sweeps via python3 CLI
-python3 src/train.py --config configs/ensemble_config.json --ticker MU --mode retrain_entropy
-python3 src/train.py --config configs/ensemble_config.json --ticker AMD --use_action_masking
-
-# 4. Launch TensorBoard to track real-time Value Network Loss and Policy Entropy
-tensorboard --logdir=runs/quant_experiments --port=6006
+# 3. Evaluate against the 6 promotion gates (inspect telemetry in data/audit/phase1_runs/)
+.venv/bin/python3 scripts/evaluate_sweep.py --leaderboard data/experiment_leaderboard.csv \
+  --ticker AMD --label amd-masked-ppo-diag
 ```
 
 #### 🪟 Windows (PowerShell Execution Policy & Commands)
 
 ```powershell
-# 1. Navigate to repository root and activate virtual environment safely
-cd "C:\path\to\your\algorithmic-trading-repo"
-.venv\Scripts\Activate.ps1
+# 1. Activate virtual environment
+.\.venv\Scripts\Activate.ps1
 
-# 2. Verify dependencies include the maskable environment packages
-pip install sb3-contrib
+# 2. Execute controlled experiment sweep via src/experiments.py with Phase 1 telemetry
+.\.venv\Scripts\python.exe src/experiments.py --ticker amd --seeds 3,7,13,21,42 `
+  --execution-mode next_bar --binary-actions --use-action-masking --use-cooldown-obs `
+  --use-stationary-features --min-hold-bars 1 --max-weight-delta-per-step 0.10 `
+  --realistic-execution --phase1-telemetry --n-envs 4 `
+  --run-label amd-masked-ppo-diag --append
 
-# 3. Execute individual target model experiment sweeps via standard python CLI
-python src/train.py --config configs/ensemble_config.json --ticker MU --mode retrain_entropy
-python src/train.py --config configs/ensemble_config.json --ticker AMD --use_action_masking
-
-# 4. Launch TensorBoard to monitor live optimization changes
-tensorboard --logdir=runs/quant_experiments --port=6006
+# 3. Evaluate against the 6 promotion gates (inspect telemetry in data/audit/phase1_runs/)
+.\.venv\Scripts\python.exe scripts/evaluate_sweep.py --leaderboard data/experiment_leaderboard.csv `
+  --ticker AMD --label amd-masked-ppo-diag
 ```
 
 ### 4. Success Metrics & Promotion Acceptance Criteria

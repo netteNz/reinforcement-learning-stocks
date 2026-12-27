@@ -1,11 +1,13 @@
 ---
 name: ui-ux-signal-analytics
-description: 'Design and improve the UI/UX of the signal analytics dashboard for clarity, decision speed, and quant research usability. Use for src/analytics_dashboard.py when improving layout, controls, charts, comparison workflows, and information hierarchy.'
+description: 'Design and improve the UI/UX of the Streamlit signal analytics dashboard (src/dashboard/) for clarity, decision speed, and quant research usability. Use when improving layout, controls, charts, comparison workflows, and information hierarchy.'
 argument-hint: 'What dashboard page, user flow, or UX problem should be improved?'
 user-invocable: true
 ---
 
 # Signal Dashboard UI/UX Designer
+
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json`. Single-stock Binary PPO training and daily price-signal search are **CLOSED**, and active work is Track A personal portfolio policy. Preserved as reusable reference for the modular Streamlit dashboard under `src/dashboard/`.
 
 UI/UX design workflow for reinforcement-learning trading analytics dashboards.
 
@@ -21,8 +23,7 @@ This skill focuses on:
 - reducing cognitive overload
 - surfacing the right signals first
 
-This skill is not for fixing schema drift or broken code paths.  
-Use `signal-dashboard-troubleshooter` for correctness and compatibility issues.
+This skill is not for fixing schema drift or broken code paths (handle those directly in code and tests).
 
 ## Use This Skill When
 - the dashboard works but feels cluttered or hard to navigate
@@ -34,12 +35,10 @@ Use `signal-dashboard-troubleshooter` for correctness and compatibility issues.
 - new features need to be introduced without degrading usability
 
 ## Default Focus Files
-- `src/analytics_dashboard.py`
-- related chart/render helpers
-- dashboard pages for:
-  - signal analytics
-  - experiments
-  - experiment insights
+- `src/dashboard/main.py` (entrypoint/router; `src/analytics_dashboard.py` is now a 13-line wrapper around `src.dashboard.main`)
+- `src/dashboard/config.py`, `src/dashboard/data_utils.py`, `src/dashboard/model_utils.py`, `src/dashboard/leaderboard.py`, `src/dashboard/analytics.py`
+- `src/dashboard/pages/`: `signal_analytics.py`, `experiments.py`, `experiment_insights.py`, `performance_analytics.py`
+- `src/dashboard/components/`: `charts.py`, `ensemble.py`, `gates.py`, `metrics.py`
 - leaderboard and summary artifacts when needed for UI examples
 
 ## Core Procedure
@@ -218,7 +217,7 @@ Never omit this.
 - Output distinguishes UI polish from workflow-critical improvements.
 
 ## Example Invocations
-- `/signal-dashboard-ui-ux-designer Audit analytics_dashboard.py for overall usability and quant workflow clarity.`
-- `/signal-dashboard-ui-ux-designer Redesign the experiments page so ticker comparison is easier.`
-- `/signal-dashboard-ui-ux-designer Propose a cleaner layout for signal analytics with better metric hierarchy.`
-- `/signal-dashboard-ui-ux-designer Improve the dashboard so experiment insights lead naturally to next actions.`
+- `/ui-ux-signal-analytics Audit src/dashboard/ for overall usability and quant workflow clarity.`
+- `/ui-ux-signal-analytics Redesign src/dashboard/pages/experiments.py so ticker comparison is easier.`
+- `/ui-ux-signal-analytics Propose a cleaner layout for signal analytics with better metric hierarchy.`
+- `/ui-ux-signal-analytics Improve the dashboard so experiment insights lead naturally to next actions.`

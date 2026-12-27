@@ -7,6 +7,8 @@ user-invocable: true
 
 # Environment Realism Auditor
 
+> **Research Status (2026-12-26):** 0 tickers are `production_ready: true` in `staging/models/ensemble_config.json` (`nvda`, `amd`, `mu`, `amzn`, `googl` are `false`; `aapl` is `"monitor"`). Single-stock Binary PPO training and daily price-signal search are **CLOSED** (`sessions/session-2026-12-10-s1-s3-conclusions.md`), equity market-timing is **PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`), and active work is Track A personal portfolio policy (`src/fund_backtest.py`, `src/portfolio_policy.py`, `docs/INVESTMENT_POLICY.md`). `EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready` and raises `RuntimeError` for `false`/unset unless `allow_unvalidated=True` is passed for offline diagnostics. The audit methodology below is preserved as reusable reference.
+
 Audit whether the environment is teaching on realistic assumptions.
 
 ## Objective
@@ -43,14 +45,14 @@ This skill asks:
 - the issue is mainly feature usefulness rather than execution realism
 
 ## Default Repository Focus
-- `src/trading_env.py`
+- `src/trading_env.py` (`TradingEnv`, `PositionManager`, `realistic_execution`, `rebalance_band`, `impact_alpha`/`impact_beta`/`impact_decay_halflife`)
+- `src/market_impact.py` (`almgren_chriss_cost`, `halflife_to_decay_rate`, `PermanentImpactTracker`)
 - `src/market_data.py`
-- `src/experiments.py`
-- `run_realism_phase.ps1`
-- `data/experiment_leaderboard.csv`
+- `src/experiments.py` (`--realistic-execution`, `--rebalance-band`, `--initial-balance`, `--spread-bps`, `--slippage-bps`, `--execution-mode next_bar`)
+- `data/experiment_leaderboard.csv` / `data/experiment_leaderboard_history.csv`
 - `data/experiment_summary.json`
-- realism-related session notes and handoffs
-- tests and analytics coupled to execution semantics
+- Realism tests: `tests/test_ac_impact_wiring.py`, `tests/test_execution_invariants.py`, `tests/test_position_manager_cost.py`, `tests/test_weight_delta_cap.py`
+- Realism-related session notes and handoffs
 
 ## Core Procedure
 
