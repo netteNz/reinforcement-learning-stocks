@@ -1,0 +1,118 @@
+# Workstation Research Handoff
+
+Target hardware: **Threadripper 3990X (64C/128T) · 256 GB RAM · RTX 3090 Ti (24 GB) · RTX 3080 (10/12 GB)**.
+
+---
+
+## 1. Clone & Branch Rules
+
+```bash
+git clone https://github.com/netteNz/reinforcement-learning-stocks.git
+cd reinforcement-learning-stocks
+git checkout -b exp/<your-experiment-slug> origin/main
+```
+
+- **Never push directly to `main`.**
+- **Never edit `staging/models/ensemble_config.json`** from an exploratory branch (`EnsembleAgent` enforces `production_ready=true`).
+- **Keep heavy data/checkpoints inside `experiments/<exp_id>/artifacts/`** (gitignored). Worker shards (`experiments/<exp_id>/shards/`) are also gitignored.
+
+---
+
+## 2. Environment Setup
+
+### Option A — Docker + NVIDIA Container Toolkit (Recommended)
+```bash
+docker build -f Dockerfile.research -t rl-stocks-research:local .
+docker run --rm -it --gpus all --shm-size=16g -v "$PWD:/workspace" rl-stocks-research:local
+```
+
+### Option B — WSL2 Ubuntu (Avoid native Windows for large sweeps)
+Native Windows hits a **61-handle limit** in `SubprocVecEnv` and often pulls CPU-only `torch`. Use WSL2 Ubuntu:
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install --upgrade pip
+pip install torch --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements.txt -r requirements-research.txt
+```
+
+Confirm both GPUs are visible:
+```bash
+python -c "import torch; print(torch.cuda.device_count(), [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())])"
+```
+
+---
+
+## 3. 2-Minute Smoke Test (Zero Network)
+
+```bash
+python scripts/run_experiment.py --exp experiments._template.spec --smoke --merge-shards
+pytest tests/test_research_harness.py -q
+```
+
+Clean up smoke artifacts when done: `rm -rf experiments/_template/shards experiments/_template/leaderboard.csv`.
+
+---
+
+## 4. Dual-GPU & Multi-Worker Sharding
+
+Each worker writes its own shard (`experiments/<exp_id>/shards/worker_<id>.csv`) — zero race condition on a shared CSV.
+
+```bash
+# Example: pin 2 parallel workers to separate GPUs
+python scripts/run_experiment.py --exp experiments.crypto_carry_v1.spec --worker-id 0 --num-workers 2 --gpu 0 &
+python scripts/run_experiment.py --exp experiments.crypto_carry_v1.spec --worker-id 1 --num-workers 2 --gpu 1 &
+wait
+
+# Merge all shards and compute multi-trial Deflated Sharpe Ratio (DSR)
+python scripts/run_experiment.py --exp experiments.crypto_carry_v1.spec --merge-shards
+```
+
+Recommended GPU assignment:
+- **`--gpu 0` (RTX 3090 Ti, 24 GB):** local 14B–32B LLM scoring (vLLM / Ollama) for `edgar_diff_v1`, or large sequence models.
+- **`--gpu 1` (RTX 3080, 10/12 GB):** FinBERT/embeddings, GPU LightGBM/XGBoost shards.
+- **CPU (3990X, 64C/128T):** purged walk-forward / CPCV, bootstrap stress grids, or vectorized env workers (`--device cpu` for small-MLP PPO).
+
+---
+
+## 5. Adding a New Experiment
+
+1. Copy `experiments/_template/` → `experiments/<exp_id>/`.
+2. Fill out `HYPOTHESIS.md` **before** launching compute (define `holdout_start`, cost model, survivorship check, pass gates).
+3. Implement `spec.py` matching `src.research.contract.ExperimentSpec`:
+   - `default_configs(smoke=False) -> list[ExperimentConfig]`
+   - `load_panel(config, smoke=False) -> pd.DataFrame` (required cols: `timestamp, symbol, close, fwd_return`)
+   - `compute_features(panel, config) -> pd.DataFrame` (causal, no look-ahead)
+   - `fit_predict(train_X, train_y, test_X, config) -> pd.Series`
+4. Keep `--unlock-holdout` **OFF** during exploration. Unlock it **once** for the final pre-registered candidate.
+
+Pre-registered starter briefs already in the repo:
+- Track 1: `experiments/crypto_carry_v1/HYPOTHESIS.md`
+- Track 2: `experiments/edgar_diff_v1/HYPOTHESIS.md`
+
+---
+
+## 6. Exporting Signals to TradeView (`trading-dashboard`)
+
+Export the winning config's OOS signals using the v2 backward-compatible schema:
+```bash
+python scripts/run_experiment.py \
+  --exp experiments.<exp_id>.spec \
+  --export-dashboard data/dashboard_signals
+```
+
+This writes:
+- `data/dashboard_signals/<symbol>_signals.json` (`schema_version: 2`, `production_ready: false`, v1 keys intact so `trading-dashboard` `/api/signals/<symbol>` renders immediately)
+- `data/dashboard_signals/rankings_<exp_id>.json` (latest cross-sectional ranking snapshot)
+
+---
+
+## 7. PR Submission Checklist
+
+Commit only:
+- `experiments/<exp_id>/HYPOTHESIS.md`
+- `experiments/<exp_id>/REPORT.md` (use `REPORT.md` — `*_SUMMARY.md` is gitignored)
+- `experiments/<exp_id>/spec.py` (+ small helper modules)
+- `experiments/<exp_id>/leaderboard.csv` (compact merged summary)
+- Optional compact exported JSONs in `data/dashboard_signals/`
+
+Never commit: raw filings, parquet caches, model weights, `.env`, or `shards/` / `artifacts/`.

@@ -1,0 +1,16 @@
+# Optional heavy dependencies for workstation research tracks
+# (3990X / 256 GB RAM / RTX 3090 Ti + RTX 3080).
+# Not required for Track A portfolio policy or core unit tests.
+
+# Tabular GPU / multi-core models (cross-sectional panels)
+lightgbm
+xgboost
+pyarrow
+
+# HTTP client for EDGAR / exchange data ingestion
+httpx
+
+# Local NLP / embedding inference (FinBERT, filing diffs)
+transformers
+accelerate
+safetensors

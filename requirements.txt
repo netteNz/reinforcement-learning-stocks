@@ -1,18 +1,24 @@
-gymnasium[box2d,atari]
-Shimmy[atari]
+# Core dependencies for reinforcement-learning-stocks.
+#
+# NVIDIA CUDA workstations (Linux / WSL2 / Windows):
+#   Install CUDA-enabled PyTorch FIRST so pip does not pull CPU-only wheels:
+#     pip install torch --index-url https://download.pytorch.org/whl/cu124
+#   Then install this file (and optionally requirements-research.txt):
+#     pip install -r requirements.txt -r requirements-research.txt
+#
+gymnasium
 numpy
 pandas
+scipy
+scikit-learn
 duckdb
 matplotlib
 stable-baselines3
 sb3-contrib
 torch
-torchvision
-torchaudio
-jupyter
-ipykernel
 yfinance
 streamlit
 python-dotenv
 tqdm
 rich
+pytest

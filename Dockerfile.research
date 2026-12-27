@@ -1,0 +1,25 @@
+# Workstation research image for dual-GPU CUDA hosts (e.g., RTX 3090 Ti + RTX 3080).
+# Build:
+#   docker build -f Dockerfile.research -t rl-stocks-research:local .
+# Run (example pinning GPU 0 and mounting local data cache):
+#   docker run --rm -it --gpus '"device=0"' -v "$PWD:/workspace" rl-stocks-research:local
+
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/workspace
+
+WORKDIR /workspace
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    git \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt requirements-research.txt ./
+RUN pip install --upgrade pip && \
+    pip install -r requirements.txt -r requirements-research.txt
+
+CMD ["/bin/bash"]
