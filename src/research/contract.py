@@ -33,6 +33,7 @@ class ExperimentConfig:
     spread_bps: float = 5.0
     long_only: bool = False
     interval: str = "1d"
+    rebalance_step: int = 1
     params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -46,6 +47,8 @@ class ExperimentConfig:
             raise ValueError("purge_bars and embargo_bars must be >= 0")
         if self.n_splits < 1:
             raise ValueError("n_splits must be >= 1")
+        if self.rebalance_step < 1:
+            raise ValueError("rebalance_step must be >= 1")
         # Validate ISO date eagerly so vault splits never fail mid-run.
         pd.Timestamp(self.holdout_start, tz="UTC")
 
