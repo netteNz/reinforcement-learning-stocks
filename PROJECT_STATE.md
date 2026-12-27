@@ -1,6 +1,24 @@
 # Project State: Reinforcement Learning Stocks
-**Date:** December 26, 2026 (historical sections below: May–August 2026)  
-**Phase:** Research Closed — Track A Personal Portfolio Policy
+**Date:** December 27, 2026 (historical sections below: May–December 26, 2026)  
+**Phase:** Isolated Cross-Sectional Research — Track 1 Holdout Passed; Track 2 Pinned as Next Open Item
+
+---
+
+## STATUS & DIRECTION ADDENDUM — 2026-12-27 (current)
+
+- **Legacy RL / Production Gate (Unchanged):** `0` tickers are `production_ready: true` in `staging/models/ensemble_config.json`; single-stock PPO training and daily price-signal search remain **CLOSED**; `EnsembleAgent` (`src/trading_agent.py`) enforces the safety guard.
+- **Active Research Architecture (`src/research/`):** Anti-overfit cross-sectional harness (`contract.py`, `validation.py`, `runner.py`, `display.py` Rich CLI viewer, `scripts/run_experiment.py`), multi-worker / dual-GPU sharding, TradeView `schema_version: 2` export contract (`production_ready: false`), and workstation container/handoff (`Dockerfile.research`, `docs/WORKSTATION_HANDOFF.md`) merged via PRs #2–#4.
+- **Completed Milestone — Track 1 (`crypto_carry_v2`, `experiments/crypto_carry_v2/REPORT.md`):**
+  - Dataset: 56 Binance USD-M perpetual futures (`2021-01-01` → `2026-11-30`, 101,158 clean rows, 5,740 zombie zero-volume rows removed).
+  - Dev (`2021-01-01` → `2025-10-31`, 5 expanding purged walk-forward folds): `carry_taker_t3_vt15` cleared **3/3 dev gates** (`net_sharpe +1.541`, `max_dd -21.1%`, `dsr_multi_trial 0.9817`, positive 5/5 years, `BTC` beta `-0.034`).
+  - Untouched single-shot 13-month holdout (`2025-11-01` → `2026-11-29`, 394 days, `BTC -47.9%`): all 6/6 trials printed `+1.550` to `+2.227` net Sharpe; pre-selected `carry_taker_t3_vt15` printed **`holdout_net_sharpe = +1.595`**, `+39.5%` net, `max_dd = -12.2%` (`+1.90` at 10 bp RT, `+0.98` at 40 bp RT).
+  - **Holdout caveat:** `BTC` beta shifted to `-0.151` (`corr = -0.323`), losing `-9.0%` during `2026Q3` (`BTC +39.1%`).
+
+### Open Items & Next Repository Direction (Ordered)
+1. **Track 2 (`edgar_diff_v1`) — Local Pilot (Pinned / Next Up):** 3-layer SEC EDGAR `10-K`/`10-Q` filing-diff ablation (Layer 1 lexical *Lazy Prices* → Layer 2 `ProsusAI/finbert` on local RTX 5070 Ti `cu128` → Layer 3 `gemma4:12b` via Ollama), 25–50 diversified US stocks across 11 GICS sectors, `holdout_start = 2025-11-01` locked. Design and open pre-run choices are recorded in `experiments/edgar_diff_v1/HYPOTHESIS.md`.
+2. **Track 1 (`crypto_carry_v3`) — Workstation Scale-Out (`3990X` + `3090 Ti` / `3080`):** 30d rolling `BTC`-beta hedge toward `0.00` (fixing the `2026Q3` short-beta bleed), `4h` cadence, 100+ USD-M perp pairs, and GPU `rank:pairwise` ranking models.
+3. **US-Venue Carry Execution Validation:** Cross-validate funding rates, borrow/margin constraints, and execution slippage on **Hyperliquid** / **dYdX v4** (Binance Futures is US geo-blocked).
+4. **TradeView (`trading-dashboard`) v2 UI Integration:** Surface `schema_version: 2` `research_metrics` and `rankings_<exp_id>.json` in the TradeView frontend (backend `/api/signals/<symbol>` already renders v2 JSONs).
 
 ---
 
