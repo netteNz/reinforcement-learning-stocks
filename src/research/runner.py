@@ -100,9 +100,11 @@ def evaluate_config(
     )
 
     extra_cols = [
-        c for c in (config.inverse_vol_col, config.long_block_col) if c and c in dev_df.columns
+        c
+        for c in (config.inverse_vol_col, config.long_block_col, config.beta_col)
+        if c and c in dev_df.columns
     ]
-    keep_cols = ["timestamp", "symbol", "close", "fwd_return", *extra_cols]
+    keep_cols = ["timestamp", "symbol", "close", "fwd_return", *dict.fromkeys(extra_cols)]
 
     oos_frames: list[pd.DataFrame] = []
     for train_idx, test_idx in splits:
@@ -140,13 +142,12 @@ def evaluate_config(
             hold_X,
             config,
         )
-        h_keep_cols = [
-            "timestamp",
-            "symbol",
-            "close",
-            "fwd_return",
-            *[c for c in (config.inverse_vol_col, config.long_block_col) if c and c in holdout_df.columns],
+        h_extra_cols = [
+            c
+            for c in (config.inverse_vol_col, config.long_block_col, config.beta_col)
+            if c and c in holdout_df.columns
         ]
+        h_keep_cols = ["timestamp", "symbol", "close", "fwd_return", *dict.fromkeys(h_extra_cols)]
         h_scored = holdout_df[h_keep_cols].copy()
         h_scored["score"] = preds_h.reindex(hold_X.index).to_numpy(dtype=np.float64)
         h_scored["is_holdout"] = True
@@ -162,6 +163,9 @@ def evaluate_config(
             long_block_col=config.long_block_col,
             tranche_days=config.tranche_days,
             target_vol_ann=config.target_vol_ann,
+            beta_col=config.beta_col,
+            beta_hedge_symbol=config.beta_hedge_symbol,
+            beta_hedge_cap=config.beta_hedge_cap,
         )
         holdout_metrics = {
             "holdout_mean_ic": h_ic["mean_ic"],
@@ -184,6 +188,9 @@ def evaluate_config(
         long_block_col=config.long_block_col,
         tranche_days=config.tranche_days,
         target_vol_ann=config.target_vol_ann,
+        beta_col=config.beta_col,
+        beta_hedge_symbol=config.beta_hedge_symbol,
+        beta_hedge_cap=config.beta_hedge_cap,
     )
     # Feed per-period (non-annualized) Sharpe to DSR alongside period count.
     sr_per_period = ls["net_sharpe"] / (ppy ** 0.5) if ppy > 0 else 0.0
@@ -204,6 +211,8 @@ def evaluate_config(
         "inverse_vol_col": config.inverse_vol_col or "",
         "long_block_col": config.long_block_col or "",
         "target_vol_ann": config.target_vol_ann if config.target_vol_ann is not None else np.nan,
+        "beta_col": config.beta_col or "",
+        "beta_hedge_symbol": config.beta_hedge_symbol or "",
         "holdout_start": config.holdout_start,
         "holdout_unlocked": bool(unlock_holdout),
         "purge_bars": config.purge_bars,
