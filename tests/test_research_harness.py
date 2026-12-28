@@ -367,6 +367,107 @@ def test_holdout_rolling_warmup_and_no_fit_leakage() -> None:
     assert row["periods_per_year"] == pytest.approx(365.0 / 3.0)
 
 
+def test_enforce_holdout_vault_boundary_purge_and_straddler() -> None:
+    panel = _make_panel(n_days=20, symbols=["A", "B", "GAP"])
+    dates = np.sort(panel["timestamp"].unique())
+    cutoff = pd.Timestamp(dates[15]).strftime("%Y-%m-%d")
+    panel["realized_return"] = panel["fwd_return"]
+    panel["fwd_funding_1d"] = 0.0003
+    # Remove GAP's last dev bar (dates[14]) so dates[13] is GAP's trailing dev row before holdout.
+    panel = panel.loc[~((panel["symbol"] == "GAP") & (panel["timestamp"] == dates[14]))].reset_index(drop=True)
+
+    # Default label_horizon_bars=0 stays unpurged (preserves diagnostic callers like cross_venue_check.py).
+    raw_dev, _ = enforce_holdout_vault(panel, cutoff)
+    assert raw_dev["fwd_return"].notna().all()
+
+    purged_dev, purged_hold = enforce_holdout_vault(
+        panel, cutoff, unlock_holdout=True, label_horizon_bars=1
+    )
+    assert len(purged_dev) + len(purged_hold) == len(panel)
+    for col in ("fwd_return", "realized_return", "fwd_funding_1d"):
+        # Trailing global dev timestamp (dates[14]) is nulled for A & B.
+        assert purged_dev.loc[purged_dev["timestamp"] == dates[14], col].isna().all()
+        # GAP's archive-gap straddling row (dates[13]) is also nulled because GAP appears in holdout.
+        assert purged_dev.loc[(purged_dev["symbol"] == "GAP") & (purged_dev["timestamp"] == dates[13]), col].isna().all()
+        # Non-straddling symbols on dates[13] remain intact.
+        assert purged_dev.loc[(purged_dev["symbol"] != "GAP") & (purged_dev["timestamp"] == dates[13]), col].notna().all()
+
+
+@pytest.mark.parametrize("horizon", [1, 21])
+def test_evaluate_config_holdout_corruption_does_not_leak_to_dev(horizon: int) -> None:
+    from src.research.runner import evaluate_config
+
+    n_days = 140
+    base_panel = _make_panel(n_days=n_days)
+    dates = np.sort(base_panel["timestamp"].unique())
+    cutoff_idx = 110
+    cutoff = pd.Timestamp(dates[cutoff_idx]).strftime("%Y-%m-%d")
+
+    def _recompute_labels(df: pd.DataFrame) -> pd.DataFrame:
+        out = df.sort_values(["symbol", "timestamp"]).reset_index(drop=True)
+        fut = out.groupby("symbol", sort=False)["close"].shift(-horizon)
+        out["fwd_return"] = (fut / out["close"]) - 1.0
+        out["realized_return"] = out["fwd_return"]
+        return out
+
+    clean = _recompute_labels(base_panel)
+    corrupted = base_panel.copy()
+    corrupted.loc[corrupted["timestamp"] >= pd.Timestamp(cutoff, tz="UTC"), "close"] *= 1000.0
+    corrupted = _recompute_labels(corrupted)
+
+    class BoundarySpec:
+        exp_id = f"boundary_h{horizon}"
+        market = "stocks"
+
+        def __init__(self, df: pd.DataFrame) -> None:
+            self._df = df
+
+        def default_configs(self, smoke: bool = False) -> list[ExperimentConfig]:
+            return [
+                ExperimentConfig(
+                    exp_id=self.exp_id,
+                    market=self.market,
+                    holdout_start=cutoff,
+                    purge_bars=max(2, horizon),
+                    embargo_bars=2,
+                    n_splits=2,
+                    rebalance_step=horizon,
+                    top_frac=0.33,
+                )
+            ]
+
+        def load_panel(self, config: ExperimentConfig, smoke: bool = False) -> pd.DataFrame:
+            return self._df.copy()
+
+        def compute_features(self, panel: pd.DataFrame, config: ExperimentConfig) -> pd.DataFrame:
+            ordered = panel.sort_values(["symbol", "timestamp"])
+            roll = ordered.groupby("symbol", sort=False)["close"].transform(
+                lambda s: s.rolling(5, min_periods=5).mean()
+            )
+            return pd.DataFrame({"score": ordered["score"], "roll5": roll}).reindex(panel.index)
+
+        def fit_predict(
+            self,
+            train_X: pd.DataFrame,
+            train_y: pd.Series,
+            test_X: pd.DataFrame,
+            config: ExperimentConfig,
+        ) -> pd.Series:
+            return test_X["score"].copy()
+
+    cfg = BoundarySpec(clean).default_configs()[0]
+    row_a, scored_a = evaluate_config(BoundarySpec(clean), cfg, unlock_holdout=False)
+    row_b, scored_b = evaluate_config(BoundarySpec(corrupted), cfg, unlock_holdout=False)
+    assert row_a == row_b
+    pd.testing.assert_frame_equal(scored_a, scored_b)
+
+    # Holdout rolling warm-up at the first holdout bar stays non-NaN when unlocked.
+    assert cfg.resolved_label_horizon_bars == horizon
+    row_u, scored_u = evaluate_config(BoundarySpec(clean), cfg, unlock_holdout=True)
+    assert row_u["holdout_n_periods"] >= 0
+    assert scored_u.loc[scored_u["is_holdout"], "score"].notna().all()
+
+
 def test_render_leaderboard_rich_output() -> None:
     from rich.console import Console
 

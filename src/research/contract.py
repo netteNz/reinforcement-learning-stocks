@@ -45,6 +45,7 @@ class ExperimentConfig:
     beta_col: str | None = None
     beta_hedge_symbol: str | None = None
     beta_hedge_cap: float = 0.75
+    label_horizon_bars: int | None = None
     params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -66,8 +67,21 @@ class ExperimentConfig:
             raise ValueError(f"target_vol_ann must be > 0 when set, got {self.target_vol_ann}")
         if self.beta_hedge_cap < 0.0:
             raise ValueError(f"beta_hedge_cap must be >= 0, got {self.beta_hedge_cap}")
+        if self.label_horizon_bars is not None and self.label_horizon_bars < 1:
+            raise ValueError(
+                f"label_horizon_bars must be >= 1 when set, got {self.label_horizon_bars}"
+            )
         # Validate ISO date eagerly so vault splits never fail mid-run.
         pd.Timestamp(self.holdout_start, tz="UTC")
+
+    @property
+    def resolved_label_horizon_bars(self) -> int:
+        """Number of trailing dev bars whose forward label window can touch holdout_start."""
+        if self.label_horizon_bars is not None:
+            return int(self.label_horizon_bars)
+        if "horizon_days" in self.params:
+            return max(int(self.params["horizon_days"]), 1)
+        return max(int(self.rebalance_step), 1)
 
 
 @runtime_checkable

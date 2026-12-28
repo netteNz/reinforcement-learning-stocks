@@ -79,3 +79,6 @@ Primary trial `b30_hedged_t3_vt15`, dev only, `5/5` bps:
 - **Stress** assumes a 50% fall or rise wherever a held coin's data ends.
 - **Passes in every case.** Counting all 27 v1-v3 carry trials instead of 6, the best-known DSR is `0.951`, so significance is borderline once the full search is counted. (Information only; the gate uses 6.)
 - Reproduce: `python scripts/check_missing_return_impact.py --exp crypto_carry_v3` (all trials in `missing_return_check.csv`).
+
+### Vault Boundary Purge Update (2026-12-28)
+`evaluate_config` now nulls forward labels on the trailing `1` dev timestamp (`2025-10-31`) whose return used a holdout close (`n_periods: 1,725 -> 1,724`; `leaderboard.csv` untouched). Primary trial `b30_hedged_t3_vt15` dev rescoring: `best_known` **`+1.698` Net SR** (`3/3` gates, `DSR(6) = 0.992`, `DSR(27) = 0.953`), `flat` `+1.685` (`3/3`), `stress_down` `+1.731` (`3/3`), `stress_up` `+1.600` (`3/3`). All purged rows are excluded from `classify_missing` and stress fills (`missing_return_check.csv` refreshed).

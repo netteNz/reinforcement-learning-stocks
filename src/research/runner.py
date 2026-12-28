@@ -82,7 +82,10 @@ def evaluate_config(
     """Evaluate one ExperimentConfig with strict holdout gating and purged WF splits."""
     panel = _validate_panel(spec.load_panel(config, smoke=smoke))
     dev_df, holdout_df = enforce_holdout_vault(
-        panel, config.holdout_start, unlock_holdout=unlock_holdout
+        panel,
+        config.holdout_start,
+        unlock_holdout=unlock_holdout,
+        label_horizon_bars=config.resolved_label_horizon_bars,
     )
     if dev_df.empty:
         raise ValueError(f"No dev rows prior to holdout_start={config.holdout_start}")
@@ -132,7 +135,8 @@ def evaluate_config(
     if unlock_holdout and not holdout_df.empty:
         holdout_df = holdout_df.reset_index(drop=True)
         unique_dev_ts = np.sort(dev_df["timestamp"].unique())
-        cutoff_rank = max(len(unique_dev_ts) - config.purge_bars, 1)
+        purge_gap = max(config.purge_bars, config.resolved_label_horizon_bars)
+        cutoff_rank = max(len(unique_dev_ts) - purge_gap, 1)
         allowed_ts = set(unique_dev_ts[:cutoff_rank])
         fit_mask = dev_df["timestamp"].isin(allowed_ts)
         full_df = pd.concat([dev_df, holdout_df], axis=0, ignore_index=True)
