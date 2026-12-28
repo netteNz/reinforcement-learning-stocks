@@ -125,3 +125,6 @@ Primary trial `carry_taker_t3_vt15`, dev only, `5/5` bps:
 - **Stress** assumes a 50% fall or rise wherever a held coin's data ends.
 - **Fragile:** passes on the best-known data, but its margin over the `1.5` gate is too thin to survive the +50% stress.
 - Reproduce: `python scripts/check_missing_return_impact.py --exp crypto_carry_v2` (all trials in `missing_return_check.csv`).
+
+### Vault Boundary Purge Update (2026-12-28)
+`evaluate_config` now nulls forward labels on the trailing `1` dev timestamp (`2025-10-31`) whose return used a holdout close (`n_periods: 1,725 -> 1,724`; `leaderboard.csv` untouched). Primary trial `carry_taker_t3_vt15` dev rescoring: `best_known` **`+1.543` Net SR** (`3/3` gates, `DSR(6) = 0.982`), `flat` `+1.533` (`3/3`), `stress_down` `+1.575` (`3/3`), **`stress_up` `+1.463` (`2/3` — fails the `1.5` Sharpe gate)**. All purged rows are excluded from `classify_missing` and stress fills (`missing_return_check.csv` refreshed).

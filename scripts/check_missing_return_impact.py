@@ -58,8 +58,21 @@ def classify_missing(panel: pd.DataFrame) -> pd.DataFrame:
     return out.loc[~np.isfinite(p["fwd_return"].astype(float))]
 
 
-def build_cases(scored: pd.DataFrame, missing: pd.DataFrame, required: list[str]) -> dict[str, pd.DataFrame]:
-    """Return one scored panel per assumption about missing forward returns."""
+def build_cases(
+    scored: pd.DataFrame,
+    missing: pd.DataFrame,
+    required: list[str],
+    *,
+    unpurged_scored: pd.DataFrame | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Return one scored panel per assumption about missing forward returns.
+
+    `old` is scored on unpurged labels (`unpurged_scored` when provided) so it still
+    reproduces the pre-purge committed `leaderboard.csv` exactly. Vault-purged boundary
+    rows are absent from `missing` and therefore stay NaN in every purged case.
+    """
+    old_src = unpurged_scored if unpurged_scored is not None else scored
+    old_finite = old_src.replace([np.inf, -np.inf], np.nan)
     finite = scored.replace([np.inf, -np.inf], np.nan)
     m = scored[KEYS].merge(missing, on=KEYS, how="left", validate="one_to_one")
     m.index = scored.index
@@ -70,12 +83,27 @@ def build_cases(scored: pd.DataFrame, missing: pd.DataFrame, required: list[str]
         return scored.assign(fwd_return=ret)
 
     return {
-        "old": finite.dropna(subset=required),
+        "old": old_finite.dropna(subset=required),
         "flat": scored,
         "best_known": filled(0.0),
         "stress_down": filled(-STRESS_MOVE),
         "stress_up": filled(STRESS_MOVE),
     }
+
+
+def exclude_purged_missing(
+    missing: pd.DataFrame,
+    raw_dev: pd.DataFrame,
+    purged_dev: pd.DataFrame,
+) -> pd.DataFrame:
+    """Drop rows nulled by the holdout vault boundary purge so they are never treated as data_ends."""
+    raw_ok = np.isfinite(raw_dev["fwd_return"].to_numpy(dtype=np.float64))
+    purged_na = purged_dev["fwd_return"].isna().to_numpy()
+    purged_keys = raw_dev.loc[raw_ok & purged_na, KEYS].drop_duplicates()
+    if purged_keys.empty or missing.empty:
+        return missing
+    tagged = missing.merge(purged_keys.assign(_purged=True), on=KEYS, how="left")
+    return tagged.loc[tagged["_purged"].isna(), missing.columns].reset_index(drop=True)
 
 
 def score(panel: pd.DataFrame, cfg: ExperimentConfig) -> dict[str, float]:
@@ -115,9 +143,24 @@ def run_trial(exp_id: str, idx: int, committed_sr: float) -> list[dict[str, obje
         raise ValueError("This check only supports rebalance_step=1 configs")
     name = str(cfg.params["name"])
     harness_row, scored = evaluate_config(spec, cfg, unlock_holdout=False)
-    dev, _ = enforce_holdout_vault(spec.load_panel(cfg), cfg.holdout_start)
+    full_panel = spec.load_panel(cfg)
+    raw_dev, _ = enforce_holdout_vault(full_panel, cfg.holdout_start, label_horizon_bars=0)
+    purged_dev, _ = enforce_holdout_vault(
+        full_panel, cfg.holdout_start, label_horizon_bars=cfg.resolved_label_horizon_bars
+    )
+    # Score "old" against unpurged labels so committed leaderboard.csv reproduction stays exact.
+    unpurged_scored = scored.drop(columns=["fwd_return"]).merge(
+        raw_dev[[*KEYS, "fwd_return"]], on=KEYS, how="left", validate="one_to_one"
+    )
+    unpurged_scored.index = scored.index
+    missing = exclude_purged_missing(classify_missing(raw_dev), raw_dev, purged_dev)
     extra = [c for c in (cfg.inverse_vol_col, cfg.long_block_col, cfg.beta_col) if c]
-    cases = build_cases(scored, classify_missing(dev), ["symbol", "score", "fwd_return", *extra])
+    cases = build_cases(
+        scored,
+        missing,
+        ["symbol", "score", "fwd_return", *extra],
+        unpurged_scored=unpurged_scored,
+    )
     rows: list[dict[str, object]] = []
     for case, panel in cases.items():
         res = score(panel, cfg)
@@ -125,6 +168,10 @@ def run_trial(exp_id: str, idx: int, committed_sr: float) -> list[dict[str, obje
         if case == "old" and not np.isclose(res["net_sharpe"], committed_sr, rtol=0, atol=1e-9):
             raise RuntimeError(
                 f"{name}: 'old' case gives {res['net_sharpe']}, leaderboard has {committed_sr}"
+            )
+        if case != "old" and int(res["n_periods"]) != int(harness_row["n_periods"]):
+            raise RuntimeError(
+                f"{name}: '{case}' has n_periods={res['n_periods']}, expected {harness_row['n_periods']}"
             )
         # The harness default must agree with this script's independently built best-known case.
         if case == "best_known" and not np.isclose(

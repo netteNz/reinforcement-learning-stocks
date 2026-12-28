@@ -10,22 +10,52 @@ import pandas as pd
 from scipy import stats
 
 _EULER_GAMMA = 0.5772156649015329
+_VAULT_LABEL_COLS: tuple[str, ...] = ("fwd_return", "realized_return", "fwd_funding_1d")
 
 
 def enforce_holdout_vault(
     panel: pd.DataFrame,
     holdout_start: str,
     unlock_holdout: bool = False,
+    *,
+    label_horizon_bars: int = 0,
+    label_cols: tuple[str, ...] = _VAULT_LABEL_COLS,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Split panel into dev rows (< holdout_start) and locked holdout rows (>= holdout_start).
 
     When unlock_holdout is False (default), the returned holdout DataFrame is empty
     so exploratory code cannot accidentally touch or leak future holdout rows.
+
+    When label_horizon_bars > 0, forward label columns are nulled (NaN) on the trailing
+    `label_horizon_bars` unique UTC timestamps of `dev_df` — and on the trailing
+    `label_horizon_bars` dev rows of any symbol present in holdout (blocking archive-gap
+    straddlers) — without dropping the rows themselves, so rolling feature warm-up into
+    holdout remains contiguous and `len(dev_df) + len(holdout_df) == len(panel)`.
+    Defaults to 0 so direct diagnostic callers (e.g. `cross_venue_check.py`) stay unpurged.
     """
+    if label_horizon_bars < 0:
+        raise ValueError(f"label_horizon_bars must be >= 0, got {label_horizon_bars}")
     ts = pd.to_datetime(panel["timestamp"], utc=True)
     cutoff = pd.Timestamp(holdout_start, tz="UTC")
     dev_mask = ts < cutoff
     dev_df = panel.loc[dev_mask].copy()
+    if label_horizon_bars > 0 and not dev_df.empty:
+        present_labels = [c for c in label_cols if c in dev_df.columns]
+        if present_labels:
+            dev_ts = ts.loc[dev_mask]
+            unique_dev_ts = np.sort(dev_ts.unique())
+            purge_ts = set(unique_dev_ts[-label_horizon_bars:])
+            purge_mask = dev_ts.isin(purge_ts)
+            if "symbol" in dev_df.columns and (~dev_mask).any():
+                holdout_syms = set(panel.loc[~dev_mask, "symbol"].astype(str).unique())
+                in_holdout = dev_df["symbol"].astype(str).isin(holdout_syms)
+                if in_holdout.any():
+                    sym_ts = dev_df.loc[in_holdout].assign(_ts=dev_ts.loc[in_holdout]).sort_values(
+                        ["symbol", "_ts"], kind="mergesort"
+                    )
+                    tail_idx = sym_ts.groupby("symbol", sort=False).tail(label_horizon_bars).index
+                    purge_mask = purge_mask | dev_df.index.isin(tail_idx)
+            dev_df.loc[purge_mask, present_labels] = np.nan
     if not unlock_holdout:
         return dev_df, panel.iloc[0:0].copy()
     holdout_df = panel.loc[~dev_mask].copy()
