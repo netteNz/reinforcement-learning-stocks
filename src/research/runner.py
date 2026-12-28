@@ -353,6 +353,7 @@ def _export_panel_to_dashboard(
         beta_hedge_symbol=config.beta_hedge_symbol,
         beta_hedge_cap=config.beta_hedge_cap,
         return_weights=True,
+        include_live_bar=True,
     )
 
     ranked = export_panel.copy()

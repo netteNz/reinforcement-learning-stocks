@@ -359,3 +359,158 @@ def test_paper_log_preserves_legacy_v1_entry_byte_identical(tmp_path: Path) -> N
     assert len(raw_lines_after) == 2
     assert raw_lines_after[0] == legacy_bytes
 
+
+def test_missing_btc_closed_candle_fails_closed_without_writing(tmp_path: Path) -> None:
+    panel = _build_synthetic_panel(n_days=90)
+    last_ts = pd.to_datetime(panel["timestamp"], utc=True).max()
+    now_utc = last_ts + pd.Timedelta(days=1, hours=12)
+    candles = _make_hl_candles(panel, quote_volume=5_000_000.0)
+    candles = candles.loc[~((candles["symbol"] == "BTC-USD") & (candles["timestamp"] == last_ts))]
+
+    out_dir = tmp_path / "signals"
+    out_dir.mkdir()
+    sentinel = out_dir / "existing.json"
+    sentinel.write_text('{"keep":true}', encoding="utf-8")
+    paper_log = tmp_path / "paper.jsonl"
+    paper_log.write_bytes(b'{"sentinel":1}\n')
+
+    with pytest.raises(ValueError, match="BTC-USD has no closed daily candle"):
+        generate_live_snapshot(
+            panel_df=panel,
+            hl_active=_make_hl_active(panel),
+            hl_candles_df=candles,
+            out_dir=out_dir,
+            paper_log_path=paper_log,
+            now_utc=now_utc,
+        )
+
+    assert [p.name for p in out_dir.iterdir()] == ["existing.json"]
+    assert sentinel.read_text(encoding="utf-8") == '{"keep":true}'
+    assert paper_log.read_bytes() == b'{"sentinel":1}\n'
+
+
+def test_stale_hl_candles_earlier_than_panel_fails_closed_without_writing(tmp_path: Path) -> None:
+    panel = _build_synthetic_panel(n_days=90)
+    last_ts = pd.to_datetime(panel["timestamp"], utc=True).max()
+    now_utc = last_ts + pd.Timedelta(days=1, hours=12)
+    stale_cutoff = last_ts - pd.Timedelta(days=3)
+    candles = _make_hl_candles(panel, quote_volume=5_000_000.0)
+    candles = candles.loc[candles["timestamp"] <= stale_cutoff]
+
+    out_dir = tmp_path / "signals"
+    paper_log = tmp_path / "paper.jsonl"
+
+    with pytest.raises(ValueError, match="earlier than latest Binance panel date"):
+        generate_live_snapshot(
+            panel_df=panel,
+            hl_active=_make_hl_active(panel),
+            hl_candles_df=candles,
+            out_dir=out_dir,
+            paper_log_path=paper_log,
+            now_utc=now_utc,
+        )
+
+    assert not out_dir.exists()
+    assert not paper_log.exists()
+
+
+@pytest.mark.parametrize("failing_coins", [{"CRV", "BNB", "XLM"}, {"BTC", "CRV", "BNB", "XLM", "SOL"}])
+def test_update_hl_candles_cache_raises_on_fetch_failure_without_writing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_coins: set[str],
+) -> None:
+    import httpx
+
+    from scripts.live_carry_snapshot import update_hl_candles_cache
+
+    def _fake_post(self: httpx.Client, url: str, json: dict[str, object], **kwargs: object) -> httpx.Response:
+        req = httpx.Request("POST", url)
+        coin = str(json["req"]["coin"])  # type: ignore[index]
+        if coin in failing_coins:
+            return httpx.Response(502, request=req, text="bad gateway")
+        ts_ms = int(pd.Timestamp("2026-12-27T00:00:00Z").timestamp() * 1000)
+        return httpx.Response(
+            200,
+            request=req,
+            json=[{"t": ts_ms, "o": "10", "h": "11", "l": "9", "c": "10", "v": "500000", "n": 100}],
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
+    cache_path = tmp_path / "live_hl_candles_1d.parquet"
+
+    with pytest.raises(RuntimeError, match="candleSnapshot fetch failed") as exc_info:
+        update_hl_candles_cache(
+            sorted({"BTC", "CRV", "BNB", "XLM", "SOL"}),
+            seed_path=tmp_path / "no_seed.parquet",
+            cache_path=cache_path,
+            now_utc=pd.Timestamp("2026-12-28T14:00:00Z"),
+            retry_backoff_s=0.0,
+        )
+
+    msg = str(exc_info.value)
+    for coin in failing_coins:
+        assert coin in msg
+    assert not cache_path.exists()
+
+
+def test_update_hl_candles_cache_logs_empty_200_and_marks_coin_ineligible(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import httpx
+
+    from scripts.live_carry_snapshot import update_hl_candles_cache
+
+    panel = _build_synthetic_panel(n_days=90)
+    last_ts = pd.to_datetime(panel["timestamp"], utc=True).max()
+    now_utc = last_ts + pd.Timedelta(days=1, hours=12)
+    base_candles = _make_hl_candles(panel, quote_volume=5_000_000.0)
+    seed_path = tmp_path / "seed.parquet"
+    # Seed through day t-1 for all coins, omitting day t for SOL to confirm 200 [] marks it ineligible.
+    base_candles.loc[base_candles["timestamp"] < last_ts].to_parquet(seed_path, index=False)
+    cache_path = tmp_path / "live_hl_candles_1d.parquet"
+    coins = sorted(panel["symbol"].str.replace("-USD", "", regex=False).unique())
+    empty_coin = "SOL" if "SOL" in coins else coins[-1]
+    empty_sym = f"{empty_coin}-USD"
+    ts_ms = int(last_ts.timestamp() * 1000)
+
+    def _fake_post(self: httpx.Client, url: str, json: dict[str, object], **kwargs: object) -> httpx.Response:
+        req = httpx.Request("POST", url)
+        coin = str(json["req"]["coin"])  # type: ignore[index]
+        if coin == empty_coin:
+            return httpx.Response(200, request=req, json=[])
+        return httpx.Response(
+            200,
+            request=req,
+            json=[{"t": ts_ms, "o": "10", "h": "11", "l": "9", "c": "10", "v": "500000", "n": 100}],
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
+    updated = update_hl_candles_cache(
+        coins,
+        seed_path=seed_path,
+        cache_path=cache_path,
+        now_utc=now_utc,
+        retry_backoff_s=0.0,
+    )
+    captured = capsys.readouterr().out
+    assert empty_coin in captured
+    assert "no closed daily bar" in captured
+    assert cache_path.exists()
+
+    summary = generate_live_snapshot(
+        panel_df=panel,
+        hl_active=_make_hl_active(panel),
+        hl_candles_df=updated,
+        out_dir=tmp_path / "signals",
+        paper_log_path=tmp_path / "paper.jsonl",
+        now_utc=now_utc,
+    )
+    by_sym = {r["symbol"]: r for r in summary["rankings"]}
+    if empty_sym in by_sym:
+        assert by_sym[empty_sym]["hl_eligible"] is False
+        assert by_sym[empty_sym]["score"] is None
+
+

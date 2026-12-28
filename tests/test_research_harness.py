@@ -640,4 +640,82 @@ def test_build_signal_export_v2_allows_null_and_rejects_nan(tmp_path: Path) -> N
         )
 
 
+def test_export_panel_emits_weights_when_last_dev_bar_labels_are_nan(tmp_path: Path) -> None:
+    """PR #12 blanks trailing dev labels; export must still emit nonzero weights without changing metrics."""
+    from src.research.runner import _export_panel_to_dashboard
+
+    def _reject_const(token: str) -> None:
+        raise AssertionError(f"Invalid JSON constant emitted: {token}")
+
+    panel = _make_panel(n_days=40)
+    dates = np.sort(panel["timestamp"].unique())
+    cutoff = pd.Timestamp(dates[30]).strftime("%Y-%m-%d")
+    last_dev_ts = pd.Timestamp(dates[29])
+    panel["is_holdout"] = panel["timestamp"] >= pd.Timestamp(cutoff, tz="UTC")
+    panel["realized_return"] = panel["fwd_return"]
+    dev_clean = panel.loc[~panel["is_holdout"] & (panel["timestamp"] < last_dev_ts)].copy()
+    panel_purged = panel.copy()
+    panel_purged.loc[panel_purged["timestamp"] == last_dev_ts, ["fwd_return", "realized_return"]] = np.nan
+
+    # Backtest metrics (include_live_bar=False) must be identical with or without the purged trailing bar.
+    dev_purged = panel_purged.loc[~panel_purged["is_holdout"]]
+    m_clean = long_short_bucket_metrics(dev_clean, target_col="realized_return", top_frac=0.33)
+    m_purged = long_short_bucket_metrics(dev_purged, target_col="realized_return", top_frac=0.33)
+    assert m_purged == m_clean
+    assert m_purged["n_periods"] == 29
+
+    cfg = ExperimentConfig(
+        exp_id="purged_export_test",
+        market="crypto",
+        holdout_start=cutoff,
+        top_frac=0.33,
+        params={"name": "test_trial"},
+    )
+    metrics_row = {
+        "exp_id": cfg.exp_id,
+        "market": cfg.market,
+        "interval": "1d",
+        "holdout_start": cutoff,
+        "holdout_unlocked": False,
+        "mean_ic": 0.05,
+        "ic_ir": 0.4,
+        "gross_sharpe": m_purged["gross_sharpe"],
+        "net_sharpe": m_purged["net_sharpe"],
+        "max_drawdown": m_purged["max_drawdown"],
+        "cum_return_net": m_purged["cum_return_net"],
+        "avg_turnover": m_purged["avg_turnover"],
+        "dsr_single_trial": 0.97,
+        "n_periods": m_purged["n_periods"],
+        "periods_per_year": 365.0,
+        "params_json": json.dumps({"name": "test_trial"}),
+    }
+
+    _export_panel_to_dashboard(
+        scored_panel=panel_purged,
+        metrics_row=metrics_row,
+        config=cfg,
+        out_dir=tmp_path,
+    )
+
+    rankings = json.loads(
+        (tmp_path / "rankings_purged_export_test.json").read_text(encoding="utf-8"),
+        parse_constant=_reject_const,
+    )
+    assert pd.Timestamp(rankings["as_of_utc"]) == last_dev_ts
+    assert rankings["gross_leverage"] > 0.0
+    active_rows = [r for r in rankings["rankings"] if r["action"] != 0]
+    assert any(r["side"] == "LONG" and r["target_weight"] > 0 for r in active_rows)
+    assert any(r["side"] == "SHORT" and r["target_weight"] < 0 for r in active_rows)
+
+    for r in active_rows:
+        sig_data = json.loads(
+            (tmp_path / f"{r['symbol'].lower()}_signals.json").read_text(encoding="utf-8"),
+            parse_constant=_reject_const,
+        )
+        last_bar = sig_data["signals"][-1]
+        assert pd.Timestamp(last_bar["date"], unit="s", tz="UTC") == last_dev_ts
+        assert last_bar["action"] == r["action"]
+        assert last_bar["target_weight"] == pytest.approx(r["target_weight"])
+
+
 

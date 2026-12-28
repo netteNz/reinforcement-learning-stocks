@@ -541,11 +541,15 @@ def update_hl_candles_cache(
     as_of: str | None = None,
     now_utc: pd.Timestamp | None = None,
     max_workers: int = 4,
+    retry_backoff_s: float = 0.4,
 ) -> pd.DataFrame:
     """Incrementally update closed Hyperliquid 1d candles, refetching the last cached bar.
 
     Always drops unfinished UTC bars (`timestamp >= today_utc`) both on load and after fetch so
     partial intraday volume bars (like an in-progress UTC candle) never enter the 30d ADV.
+    Fails closed: if any coin exhausts retries on HTTP/JSON/schema errors, raises RuntimeError
+    without writing `cache_path`. A 200 OK response with no closed bar is logged and treated as
+    ineligible rather than a fetch failure.
     """
     today_utc = (now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")).floor("D")
     target_end = today_utc
@@ -576,6 +580,7 @@ def update_hl_candles_cache(
                 "endTime": end_ms,
             },
         }
+        last_err: Exception | None = None
         for attempt in range(3):
             try:
                 with httpx.Client(
@@ -586,20 +591,50 @@ def update_hl_candles_cache(
                     resp = client.post(HL_INFO_URL, json=payload)
                     resp.raise_for_status()
                     raw_candles = resp.json()
-                parsed = parse_hl_candles(raw_candles if isinstance(raw_candles, list) else [], raw_coin)
-                return _normalize_hl_candles(parsed, today_utc=today_utc)
-            except (httpx.HTTPError, ValueError):
-                if attempt == 2:
-                    return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
-                time.sleep(0.4 * (2 ** attempt))
-        return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+                if not isinstance(raw_candles, list):
+                    raise ValueError(
+                        f"Unexpected candleSnapshot payload type for {raw_coin}: {type(raw_candles).__name__}"
+                    )
+                parsed = parse_hl_candles(raw_candles, raw_coin)
+                if raw_candles and parsed.empty:
+                    raise ValueError(f"Unparseable non-empty candleSnapshot payload for {raw_coin}")
+                norm = _normalize_hl_candles(parsed, today_utc=today_utc)
+                if norm.empty:
+                    print(
+                        f"  [HL candles] {raw_coin}: 200 OK with no closed daily bar before "
+                        f"{target_end.strftime('%Y-%m-%d')}; treating missing bars as ineligible.",
+                        flush=True,
+                    )
+                return norm
+            except (httpx.HTTPError, ValueError) as exc:
+                last_err = exc
+                if attempt < 2 and retry_backoff_s > 0.0:
+                    time.sleep(retry_backoff_s * (2 ** attempt))
+        raise RuntimeError(
+            f"Hyperliquid candleSnapshot fetch failed for {raw_coin} after 3 attempts: {last_err}"
+        ) from last_err
 
     fetched_frames: list[pd.DataFrame] = []
+    failed: list[tuple[str, Exception]] = []
     if coins:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-            for df in pool.map(_fetch_one, coins):
-                if not df.empty:
-                    fetched_frames.append(df)
+            futures = {pool.submit(_fetch_one, coin): coin for coin in coins}
+            for fut, coin in futures.items():
+                try:
+                    df = fut.result()
+                except Exception as exc:
+                    failed.append((coin, exc))
+                else:
+                    if not df.empty:
+                        fetched_frames.append(df)
+    if failed:
+        failed_sorted = sorted(failed, key=lambda pair: pair[0])
+        failed_coins = ", ".join(coin for coin, _ in failed_sorted)
+        first_exc = failed_sorted[0][1]
+        raise RuntimeError(
+            f"Hyperliquid candleSnapshot fetch failed for {len(failed_sorted)} coin(s) "
+            f"[{failed_coins}]: {first_exc}"
+        ) from first_exc
 
     all_frames = [cached] + fetched_frames if not cached.empty else fetched_frames
     if not all_frames:
@@ -788,6 +823,7 @@ def generate_live_snapshot(
     )
     if panel.empty:
         raise ValueError("Input panel is empty after applying --as-of filter")
+    latest_panel_ts = pd.Timestamp(panel["timestamp"].max())
 
     panel["fwd_return"] = compute_forward_total_return(panel, horizon_days=1)
     panel[REALIZED_RETURN_COL] = compute_realized_return(panel, horizon_days=1)
@@ -801,6 +837,7 @@ def generate_live_snapshot(
     # Restrict execution universe to active Hyperliquid perps (always retaining BTC-USD hedge).
     allowed_syms = set(hl_active.keys()) | {HEDGE_SYMBOL}
     hl_scored = scored_all.loc[scored_all["symbol"].isin(allowed_syms)].copy()
+    elig_df: pd.DataFrame | None = None
     if eligibility_verified and hl_candles_df is not None:
         hl_c = hl_candles_df.copy()
         hl_c["timestamp"] = pd.to_datetime(hl_c["timestamp"], utc=True).dt.floor("D")
@@ -823,7 +860,26 @@ def generate_live_snapshot(
     if hl_scored["score"].notna().sum() == 0:
         raise ValueError("No eligible Binance-scored symbols overlap with Hyperliquid 30d $1M / 30-bar universe")
 
-    latest_ts = hl_scored.loc[hl_scored["score"].notna(), "timestamp"].max()
+    latest_ts = pd.Timestamp(hl_scored.loc[hl_scored["score"].notna(), "timestamp"].max())
+    if latest_ts < latest_panel_ts:
+        raise ValueError(
+            f"Carry Book date {latest_ts.strftime('%Y-%m-%d')} is earlier than latest Binance "
+            f"panel date {latest_panel_ts.strftime('%Y-%m-%d')}; refusing to publish stale book"
+        )
+    if eligibility_verified and elig_df is not None:
+        btc_elig_row = elig_df.loc[
+            (elig_df["symbol"] == HEDGE_SYMBOL) & (elig_df["timestamp"] == latest_ts)
+        ]
+        if btc_elig_row.empty:
+            raise ValueError(
+                f"Hyperliquid {HEDGE_SYMBOL} has no closed daily candle for book date "
+                f"{latest_ts.strftime('%Y-%m-%d')}; refusing to publish unhedged book"
+            )
+        if cfg.beta_hedge_symbol == HEDGE_SYMBOL and not bool(btc_elig_row["hl_eligible"].iloc[0]):
+            raise ValueError(
+                f"Hyperliquid {HEDGE_SYMBOL} is ineligible on book date "
+                f"{latest_ts.strftime('%Y-%m-%d')}; refusing to drop BTC beta hedge"
+            )
     hl_scored = hl_scored.loc[hl_scored["timestamp"] <= latest_ts].copy()
     _, weights_df = long_short_bucket_metrics(
         hl_scored,
