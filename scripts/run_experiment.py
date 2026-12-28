@@ -72,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional directory to write v2 <symbol>_signals.json and rankings_<exp_id>.json.",
     )
+    parser.add_argument(
+        "--export-trial",
+        default=None,
+        help="Optional trial name from config.params['name'] to export to dashboard.",
+    )
     return parser
 
 
@@ -127,6 +132,7 @@ def main() -> None:
         smoke=args.smoke,
         unlock_holdout=args.unlock_holdout,
         export_dashboard_dir=args.export_dashboard,
+        export_trial=args.export_trial,
     )
     print(f"Wrote shard -> {shard_path}")
 

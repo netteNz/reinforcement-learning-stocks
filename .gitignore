@@ -68,3 +68,7 @@ data/funds/
 # Isolated research experiments (heavy artifacts & worker shards stay untracked)
 experiments/*/artifacts/
 experiments/*/shards/
+
+# Generated dashboard signal exports & forward paper logs
+data/dashboard_signals/
+data/paper_logs/
