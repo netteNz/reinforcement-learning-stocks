@@ -12,11 +12,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from src.research.contract import ExperimentConfig
+from src.research.contract import REALIZED_RETURN_COL, ExperimentConfig
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
 MIN_AVG_QUOTE_VOL_30D = 5_000_000.0
 MIN_PRIOR_BARS = 30
+# Longer gaps are trading halts (ICP, 109 days in 2022), not holes in the archive.
+MAX_ARCHIVE_GAP_DAYS = 5
 FEATURE_COLS = (
     "funding_1d",
     "funding_7d_mean",
@@ -105,6 +107,38 @@ def compute_forward_total_return(panel: pd.DataFrame, horizon_days: int) -> pd.S
 
     total_ret = (price_ret - funding_sum).where(contiguous)
     return total_ret.reindex(panel.index)
+
+
+def compute_realized_return(panel: pd.DataFrame, horizon_days: int) -> pd.Series:
+    """Best-known P&L return for each row; equals `compute_forward_total_return` where that exists.
+
+    Only rows it leaves NaN are filled, for portfolio scoring (never for training or rank IC):
+      - close at t+h exists but funding is missing: price move less whatever funding is known
+      - archive gap: exit at the next close, if it is within MAX_ARCHIVE_GAP_DAYS of the last bar due
+      - data ends inside the window: exit at the last close in the window
+    Rows with no usable later price, or whose window runs past the end of the panel, stay NaN.
+    """
+    out = compute_forward_total_return(panel, horizon_days)
+    ts = pd.to_datetime(panel["timestamp"], utc=True)
+    panel_end = ts.max()
+    horizon = pd.Timedelta(days=horizon_days)
+    latest_exit = horizon + pd.Timedelta(days=MAX_ARCHIVE_GAP_DAYS - 1)
+
+    for _, grp in panel.assign(timestamp=ts).groupby("symbol", sort=False):
+        grp = grp.sort_values("timestamp", kind="mergesort")
+        times = pd.DatetimeIndex(grp["timestamp"])
+        close = grp["close"].to_numpy(dtype=np.float64)
+        funding = grp["fwd_funding_1d"].fillna(0.0).to_numpy(dtype=np.float64)
+        for i in np.flatnonzero(out.loc[grp.index].isna().to_numpy()):
+            due = times[i] + horizon
+            if due > panel_end:
+                continue
+            j = int(times.searchsorted(due))  # first bar at or after the exit date
+            if j == len(times) or times[j] > times[i] + latest_exit:
+                j -= 1  # no timely bar: fall back to the last close inside the window
+            if j > i:
+                out.loc[grp.index[i]] = close[j] / close[i] - 1.0 - funding[i:j].sum()
+    return out
 
 
 def _rank_zscore_by_timestamp(
@@ -225,6 +259,7 @@ class CryptoCarrySpec:
         panel = panel.sort_values(["timestamp", "symbol"], kind="mergesort").reset_index(drop=True)
         horizon_days = int(config.params.get("horizon_days", 1))
         panel["fwd_return"] = compute_forward_total_return(panel, horizon_days=horizon_days)
+        panel[REALIZED_RETURN_COL] = compute_realized_return(panel, horizon_days=horizon_days)
         return panel
 
     def compute_features(self, panel: pd.DataFrame, config: ExperimentConfig) -> pd.DataFrame:

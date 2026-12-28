@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from src.research.contract import (
+    REALIZED_RETURN_COL,
     REQUIRED_PANEL_COLS,
     ExperimentConfig,
     ExperimentSpec,
@@ -99,12 +100,13 @@ def evaluate_config(
         min_train_periods=min_train,
     )
 
+    pnl_col = REALIZED_RETURN_COL if REALIZED_RETURN_COL in dev_df.columns else "fwd_return"
     extra_cols = [
         c
-        for c in (config.inverse_vol_col, config.long_block_col, config.beta_col)
+        for c in (pnl_col, config.inverse_vol_col, config.long_block_col, config.beta_col)
         if c and c in dev_df.columns
     ]
-    keep_cols = ["timestamp", "symbol", "close", "fwd_return", *dict.fromkeys(extra_cols)]
+    keep_cols = list(dict.fromkeys(["timestamp", "symbol", "close", "fwd_return", *extra_cols]))
 
     oos_frames: list[pd.DataFrame] = []
     for train_idx, test_idx in splits:
@@ -144,16 +146,17 @@ def evaluate_config(
         )
         h_extra_cols = [
             c
-            for c in (config.inverse_vol_col, config.long_block_col, config.beta_col)
+            for c in (pnl_col, config.inverse_vol_col, config.long_block_col, config.beta_col)
             if c and c in holdout_df.columns
         ]
-        h_keep_cols = ["timestamp", "symbol", "close", "fwd_return", *dict.fromkeys(h_extra_cols)]
+        h_keep_cols = list(dict.fromkeys(["timestamp", "symbol", "close", "fwd_return", *h_extra_cols]))
         h_scored = holdout_df[h_keep_cols].copy()
         h_scored["score"] = preds_h.reindex(hold_X.index).to_numpy(dtype=np.float64)
         h_scored["is_holdout"] = True
         h_ic = cross_sectional_rank_ic(h_scored)
         h_ls = long_short_bucket_metrics(
             _subsample_rebalance_dates(h_scored, config.rebalance_step),
+            target_col=pnl_col,
             top_frac=config.top_frac,
             fee_bps=config.fee_bps,
             spread_bps=config.spread_bps,
@@ -179,6 +182,7 @@ def evaluate_config(
     ic = cross_sectional_rank_ic(cv_panel)
     ls = long_short_bucket_metrics(
         _subsample_rebalance_dates(cv_panel, config.rebalance_step),
+        target_col=pnl_col,
         top_frac=config.top_frac,
         fee_bps=config.fee_bps,
         spread_bps=config.spread_bps,

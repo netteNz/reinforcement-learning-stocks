@@ -178,9 +178,10 @@ def long_short_bucket_metrics(
     so entry/exit/rebalance costs are modeled conservatively without look-ahead.
 
     Selection never looks at `target_col`: whether a coin's next return exists is unknown at
-    trade time. A held coin whose return is missing books 0.0 (exit at last price) and is
-    reported via `n_missing_fwd_held` (coin-periods) and `missing_fwd_gross_weight` (their
-    summed absolute weight), so callers can see how much P&L rests on that assumption.
+    trade time. A held coin whose return is missing books 0.0 and is reported via `n_missing_fwd_held`
+    (coin-periods) and `missing_fwd_gross_weight` (their summed absolute weight). Specs that know
+    more than "missing" (a price without funding, a collapse inside a multi-day window) should
+    supply a `realized_return` column, which the runner passes as `target_col`.
     """
     if tranche_days < 1:
         raise ValueError(f"tranche_days must be >= 1, got {tranche_days}")
@@ -222,8 +223,8 @@ def long_short_bucket_metrics(
         valid = grp[weight_req_cols].replace([np.inf, -np.inf], np.nan).dropna()
         target_series = grp[target_col].astype(float).replace([np.inf, -np.inf], np.nan)
         n = len(valid)
-        # No coin has a return yet (trailing bars): there is no period to score.
-        if n < 2 or not target_series.notna().any():
+        # Fewer than 2 selectable coins have a return (e.g. trailing bars): no period to score.
+        if n < 2 or int(target_series.loc[valid.index].notna().sum()) < 2:
             continue
 
         ts_utc = pd.Timestamp(ts)
@@ -272,7 +273,12 @@ def long_short_bucket_metrics(
         if use_beta and beta_hedge_symbol is not None:
             valid_syms = set(valid["symbol"].astype(str))
             if beta_hedge_symbol in valid_syms:
-                beta_map = dict(zip(valid["symbol"].astype(str), valid[beta_col].astype(float)))  # type: ignore[arg-type]
+                # Every row, like ret_map below: tranche-held coins without a score still carry beta.
+                beta_map = {
+                    s: float(b)
+                    for s, b in zip(grp["symbol"].astype(str), grp[beta_col].astype(float))  # type: ignore[index]
+                    if np.isfinite(b)
+                }
                 port_beta = sum(w * beta_map.get(s, 0.0) for s, w in tranche_weights.items())
                 hedge_w = -float(np.clip(port_beta, -beta_hedge_cap, beta_hedge_cap))
                 tranche_weights = dict(tranche_weights)

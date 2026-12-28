@@ -114,7 +114,7 @@ def run_trial(exp_id: str, idx: int, committed_sr: float) -> list[dict[str, obje
     if cfg.rebalance_step != 1:
         raise ValueError("This check only supports rebalance_step=1 configs")
     name = str(cfg.params["name"])
-    _, scored = evaluate_config(spec, cfg, unlock_holdout=False)
+    harness_row, scored = evaluate_config(spec, cfg, unlock_holdout=False)
     dev, _ = enforce_holdout_vault(spec.load_panel(cfg), cfg.holdout_start)
     extra = [c for c in (cfg.inverse_vol_col, cfg.long_block_col, cfg.beta_col) if c]
     cases = build_cases(scored, classify_missing(dev), ["symbol", "score", "fwd_return", *extra])
@@ -125,6 +125,13 @@ def run_trial(exp_id: str, idx: int, committed_sr: float) -> list[dict[str, obje
         if case == "old" and not np.isclose(res["net_sharpe"], committed_sr, rtol=0, atol=1e-9):
             raise RuntimeError(
                 f"{name}: 'old' case gives {res['net_sharpe']}, leaderboard has {committed_sr}"
+            )
+        # The harness default must agree with this script's independently built best-known case.
+        if case == "best_known" and not np.isclose(
+            res["net_sharpe"], harness_row["net_sharpe"], rtol=0, atol=1e-9
+        ):
+            raise RuntimeError(
+                f"{name}: 'best_known' gives {res['net_sharpe']}, harness gives {harness_row['net_sharpe']}"
             )
         rows.append({"trial": name, "case": case, **res})
     return rows

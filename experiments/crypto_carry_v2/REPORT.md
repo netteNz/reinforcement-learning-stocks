@@ -121,7 +121,7 @@ Primary trial `carry_taker_t3_vt15`, dev only, `5/5` bps:
 | Stress, -50% | `+1.569` | `-21.1%` | `0.984` | 3/3 |
 | Stress, +50% | `+1.456` | `-21.1%` | `0.971` | **2/3 (SR)** |
 
-- **Best known** is the deciding case: real price moves across archive gaps of up to 5 days, price-only returns for ICP (funding missing May 2021 to June 2022), and 0 where a coin's data ends.
+- **Best known** is the deciding case, and what the harness now computes by default: real price moves across archive gaps of up to 5 days, price-only returns for ICP (funding missing May 2021 to June 2022), and 0 where a coin's data ends.
 - **Stress** assumes a 50% fall or rise wherever a held coin's data ends.
 - **Fragile:** passes on the best-known data, but its margin over the `1.5` gate is too thin to survive the +50% stress.
 - Reproduce: `python scripts/check_missing_return_impact.py --exp crypto_carry_v2` (all trials in `missing_return_check.csv`).

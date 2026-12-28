@@ -177,6 +177,27 @@ def test_dates_without_any_forward_return_are_skipped() -> None:
     assert long_short_bucket_metrics(panel) == long_short_bucket_metrics(trimmed)
 
 
+def test_date_with_a_single_priced_coin_is_not_scored() -> None:
+    panel = _make_panel(n_days=20)
+    last = panel["timestamp"].max()
+    trimmed = panel.loc[panel["timestamp"] < last]
+    panel.loc[(panel["timestamp"] == last) & (panel["symbol"] != "AMD"), "fwd_return"] = np.nan
+    assert long_short_bucket_metrics(panel) == long_short_bucket_metrics(trimmed)
+
+
+def test_beta_hedge_counts_held_coin_that_lost_its_score() -> None:
+    day1 = {"A": (4.0, 0.0), "BTC-USD": (3.0, 0.0), "C": (2.0, 0.0), "D": (1.0, 0.0)}
+    day2 = {"A": (np.nan, 0.0), "BTC-USD": (3.0, 0.10), "C": (2.0, 0.0), "D": (1.0, 0.0)}
+    panel = _tiny_panel([day1, day2])
+    panel["beta"] = panel["symbol"].map({"A": 1.0, "BTC-USD": 1.0, "C": 0.0, "D": 0.0})
+    out = long_short_bucket_metrics(
+        panel, top_frac=0.34, fee_bps=0.0, spread_bps=0.0, tranche_days=2,
+        beta_col="beta", beta_hedge_symbol="BTC-USD", beta_hedge_cap=2.0,
+    )
+    # Day 2 holds 0.5 A + 0.5 BTC (beta 1.0), so a -1.0 BTC hedge leaves -0.5 BTC on a +10% day.
+    assert out["cum_return_net"] == pytest.approx(-0.05)
+
+
 def test_deflated_sharpe_ratio_penalizes_multiple_trials() -> None:
     d1 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=1)
     d10 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=10)
