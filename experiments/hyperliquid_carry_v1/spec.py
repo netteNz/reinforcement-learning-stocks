@@ -21,6 +21,7 @@ from experiments.crypto_carry_v1.spec import (
     _build_synthetic_panel,
     _rank_zscore_by_timestamp,
     compute_forward_total_return,
+    compute_realized_return,
 )
 from experiments.crypto_carry_v2.spec import (
     LONG_BLOCK_COL,
@@ -32,7 +33,7 @@ from experiments.crypto_carry_v3.spec import (
     HEDGE_SYMBOL,
     attach_causal_btc_betas,
 )
-from src.research.contract import ExperimentConfig
+from src.research.contract import REALIZED_RETURN_COL, ExperimentConfig
 
 HL_PANEL_PATH = Path(__file__).resolve().parent / "artifacts" / "panel_1d.parquet"
 # Lower than Binance's $5M floor to accommodate Hyperliquid's early-2024 volume ramp.
@@ -158,6 +159,7 @@ class HyperliquidCarryV1Spec:
         panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
         panel = panel.sort_values(["timestamp", "symbol"], kind="mergesort").reset_index(drop=True)
         panel["fwd_return"] = compute_forward_total_return(panel, horizon_days=1)
+        panel[REALIZED_RETURN_COL] = compute_realized_return(panel, horizon_days=1)
         panel = attach_causal_risk_columns(panel)
         panel = attach_causal_btc_betas(panel, windows=(30,), hedge_symbol=HEDGE_SYMBOL)
         return panel

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from experiments.hyperliquid_carry_v1.cross_venue_check import same_coin_days
 from experiments.hyperliquid_carry_v1.fetch_data import (
     aggregate_hl_funding,
     aggregate_hl_funding_df,
@@ -110,6 +111,19 @@ def test_aggregate_hl_funding_df_filters_hip3_dex_and_preserves_midnight_boundar
     assert idx.loc[pd.Timestamp("2025-01-01T00:00:00Z"), "fwd_funding_1d"] == pytest.approx(0.0002 + 0.0004, abs=1e-12)
     assert idx.loc[pd.Timestamp("2024-12-31T00:00:00Z"), "fwd_funding_1d"] == pytest.approx(0.0010, abs=1e-12)
     assert idx.loc[pd.Timestamp("2025-01-02T00:00:00Z"), "funding_1d"] == pytest.approx(0.0012, abs=1e-12)
+
+
+def test_same_coin_days_blanks_scores_but_keeps_rows() -> None:
+    ts = pd.Timestamp("2025-01-01", tz="UTC")
+    keys = pd.DataFrame({"timestamp": ts, "symbol": ["BOTH", "BN_ONLY", "HL_ONLY"]})
+    hl = keys.assign(carry=[1.0, float("nan"), 3.0], carry_basis=[1.0, float("nan"), 3.0])
+    bn = keys.assign(carry=[4.0, 5.0, float("nan")], carry_basis=[4.0, 5.0, float("nan")], carry_taker=[4.0, 5.0, float("nan")])
+    out = same_coin_days(keys.assign(realized_return=0.01), hl, bn).set_index("symbol")
+    assert list(out.index) == ["BOTH", "BN_ONLY", "HL_ONLY"]
+    assert out["realized_return"].notna().all()  # still-held coins keep their returns
+    assert out.loc["BOTH", ["carry_hl", "carry_bn", "carry_taker"]].tolist() == [1.0, 4.0, 4.0]
+    scores = [c for c in out.columns if c.startswith("carry")]
+    assert out.loc[["BN_ONLY", "HL_ONLY"], scores].isna().all().all()
 
 
 def test_hyperliquid_carry_v1_smoke_runs_end_to_end(tmp_path: Path) -> None:

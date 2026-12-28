@@ -12,7 +12,7 @@
 ## Gate 1 Verdict
 
 - **HL-native signal (pre-registered): `FAIL`** — `hl_carry_basis_b30_t3_vt15` loses **`-0.488` Net SR** (`-30.8%` DD, Mean IC `+0.002`). **Do NOT trade Hyperliquid's own funding rank.**
-- **Cross-venue oracle discovery (`Binance signal -> Hyperliquid execution`): `STRONG PASS`** — using keyless `data.binance.vision` as a **signal-only oracle** while executing on US-accessible **Hyperliquid** produces **`+2.144` Net SR / `-17.1%` DD / `-0.0149` BTC beta** at `10 bp RT` (`+1.851` at `19 bp RT`) across the dev window (`+1.112` Net SR / `-9.5%` DD in non-virgin `2025-11..2026-07`).
+- **Cross-venue result (`Binance signal -> Hyperliquid execution`): promising, post hoc, below the `1.5` gate once Hyperliquid's own liquidity rule applies.** The original `+2.144` Net SR (`10 bp RT`) reproduces, but 28% of its coin-days fail this experiment's `$1M` volume / 30-bar rule. With the rule applied it is **`+1.318`** (`+1.063` at `19 bp RT`). It was never pre-registered. See section 7.
 
 ---
 
@@ -115,6 +115,37 @@ Quarter-by-quarter (`2025Q4`–`2026Q4`):
 ---
 
 ## 6. Recommended Gate 1 Decision
+
+> Written before the section 7 correction. Read the oracle recommendation in that light.
+
 Do **not** wire Hyperliquid-native funding into TradeView. Instead, if proceeding to Phases 2–3, pivot the live snapshot script (`scripts/live_carry_snapshot.py`) to the **Cross-Venue Oracle architecture**:
 1. Pull keyless daily **Binance Vision** (`klines` + `premiumIndexKlines` + `fundingRate` — zero account, zero geo-block) to compute the `carry_taker` / `carry_basis` cross-sectional signal on the overlapping liquid universe.
 2. Execute / track fills, funding, and `BTC-USD` beta hedging on **Hyperliquid** (US-accessible venue), with `production_ready: false` until forward paper-tracking confirms live slippage & execution fills (`10 bp RT` maker/mid-taker vs `19 bp RT` taker stress).
+
+---
+
+## 7. Correction: Cross-Venue Result Rechecked (2026-12-28)
+
+Dev only (`< 2025-11-01`). Reproduce with `python -m experiments.hyperliquid_carry_v1.cross_venue_check` (all rows in `cross_venue_check.csv`).
+
+**Binance `carry_taker` signal, executed on Hyperliquid:**
+
+| Case | Coin-days | Net SR `10 bp` | Net SR `19 bp` | Max DD `10 bp` |
+|---|---:|---:|---:|---:|
+| As reported in section 4 | `31,142` | `+2.144` | `+1.851` | `-17.1%` |
+| Look-ahead coin selection fixed | `31,523` | `+2.144` | `+1.851` | `-17.1%` |
+| **Hyperliquid eligibility applied** | `22,604` | **`+1.318`** | **`+1.063`** | `-14.4%` |
+
+Section 4 checked liquidity on Binance only. Of the `31,523` coin-days it could trade, `8,919` (28%) fail the rule the pre-registered test used: `7,817` have a 30-day average Hyperliquid volume under `$1M`, and `1,102` have under 30 bars of history. Costs were flat, so nothing charged for that illiquidity.
+
+**Same formula on the same coin-days, so only the signal venue differs (`10 bp RT`):**
+
+| Formula | Binance signal | Hyperliquid signal |
+|---|---:|---:|
+| `carry` | `+1.191` | `+0.044` |
+| `carry_basis` | `+0.855` | `-0.324` |
+
+- The Binance signal's advantage is real in this window, not a product of different coins or dates.
+- `carry_taker` has no Hyperliquid equivalent, because that venue has no historical taker-flow data.
+- This was not pre-registered, and three Binance variants were tried. Only forward paper tracking or unseen data can confirm it.
+- `leaderboard.csv` was not regenerated and predates the harness fix in PR #11.
