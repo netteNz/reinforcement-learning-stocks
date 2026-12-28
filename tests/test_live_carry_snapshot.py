@@ -514,3 +514,256 @@ def test_update_hl_candles_cache_logs_empty_200_and_marks_coin_ineligible(
         assert by_sym[empty_sym]["score"] is None
 
 
+# --- Binance Vision downloads: fail closed -------------------------------------------------------
+
+_BN_SYMS = ("BTCUSDT", "CRVUSDT", "BNBUSDT", "XLMUSDT", "SOLUSDT")
+_BN_NOW = pd.Timestamp("2026-12-28T14:00:00Z")  # newest closed (expected) day = 2026-12-27
+
+
+def _zip_csv(rows: list[list[object]]) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("data.csv", "\n".join(",".join(str(v) for v in row) for row in rows))
+    return buf.getvalue()
+
+
+def _bn_archive(url: str) -> bytes:
+    """Build a valid daily kline / premium ZIP for a Binance Vision URL."""
+    day = pd.Timestamp(url[-len("2026-12-27.zip") : -len(".zip")], tz="UTC")
+    is_premium = "premiumIndexKlines" in url
+    hours = 24 if "/1h/" in url else 1
+    px = [0.0002] * 4 if is_premium else [10, 11, 9, 10]
+    rows = []
+    for h in range(hours):
+        ms = int((day + pd.Timedelta(hours=h)).timestamp() * 1000)
+        rows.append([ms, *px, 1000, ms + 1, 1_000_000, 100, 500, 500_000, 0])
+    return _zip_csv(rows)
+
+
+def _patch_binance(monkeypatch: pytest.MonkeyPatch, respond) -> list[str]:
+    """Route every GET through `respond(url)` -> status code, exception, or None (valid archive)."""
+    import httpx
+
+    calls: list[str] = []
+
+    def _fake_get(self: httpx.Client, url: str, **kwargs: object) -> httpx.Response:
+        calls.append(url)
+        req = httpx.Request("GET", url)
+        result = respond(url)
+        if isinstance(result, Exception):
+            raise result
+        if result is not None:
+            return httpx.Response(result, request=req)
+        return httpx.Response(200, request=req, content=_bn_archive(url))
+
+    monkeypatch.setattr(httpx.Client, "get", _fake_get)
+    monkeypatch.setattr("scripts.live_carry_snapshot.time.sleep", lambda s: None)
+    return calls
+
+
+def _bn_bars(start: str, end: str, symbols: tuple[str, ...] = _BN_SYMS) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {"timestamp": ts, "symbol": s.replace("USDT", "-USD"), "raw_symbol": s, "close": 10.0}
+            for ts in pd.date_range(start, end, freq="D", tz="UTC")
+            for s in symbols
+        ]
+    )
+
+
+def _run_bn_update(cache: Path, **kwargs: object) -> pd.DataFrame:
+    from scripts.live_carry_snapshot import update_binance_delta_cache
+
+    return update_binance_delta_cache(
+        _bn_bars("2026-12-20", "2026-12-24"), delta_cache_path=cache, symbols=_BN_SYMS, now_utc=_BN_NOW, **kwargs
+    )
+
+
+def _seed_bn_cache(tmp_path: Path, *, drop_last: tuple[str, ...] = _BN_SYMS) -> Path:
+    """Cache through 12-27, minus the last day for `drop_last`."""
+    bars = _bn_bars("2026-12-25", "2026-12-27")
+    last = bars["timestamp"] == bars["timestamp"].max()
+    cache = tmp_path / "live_delta_1d.parquet"
+    bars.loc[~(last & bars["raw_symbol"].isin(drop_last))].to_parquet(cache, index=False)
+    return cache
+
+
+def _is_missing(url: str, coins: set[str], day: str = "2026-12-27") -> bool:
+    return day in url and any(f"/{c}USDT/" in url for c in coins)
+
+
+def test_download_zip_returns_none_only_for_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from scripts.live_carry_snapshot import _download_zip_csv_bytes
+
+    url = "https://x/BTCUSDT-1d-2026-12-27.zip"
+    with httpx.Client() as client:
+        calls = _patch_binance(monkeypatch, lambda u: 404)
+        assert _download_zip_csv_bytes(client, url) is None
+        assert len(calls) == 1
+        # 200 yields an empty body here, i.e. a corrupt ZIP.
+        for failure in (502, 403, httpx.ConnectTimeout("timed out"), 200):
+            calls = _patch_binance(monkeypatch, lambda u, f=failure: f)
+            with pytest.raises(RuntimeError, match="download failed after 3 attempts"):
+                _download_zip_csv_bytes(client, url)
+            assert len(calls) == 3
+        # One transient failure is retried, not fatal.
+        flaky = iter([502, None])
+        _patch_binance(monkeypatch, lambda u: next(flaky))
+        assert _download_zip_csv_bytes(client, url)
+
+
+@pytest.mark.parametrize("coins", [set(), {"BTC"}, {"CRV", "BNB", "XLM"}])
+def test_binance_fetch_failure_raises_without_writing_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coins: set[str]
+) -> None:
+    cache = _seed_bn_cache(tmp_path)
+    before = cache.read_bytes()
+    # An empty set means a total outage.
+    _patch_binance(monkeypatch, lambda u: 502 if not coins or _is_missing(u, coins) else None)
+    with pytest.raises(RuntimeError, match="delta fetch failed") as exc_info:
+        _run_bn_update(cache)
+    for coin in coins or {s.replace("USDT", "") for s in _BN_SYMS}:
+        assert f"{coin}USDT" in str(exc_info.value)
+    assert cache.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == [cache.name]
+
+
+@pytest.mark.parametrize("path_part", ["/klines/", "/premiumIndexKlines/"])
+@pytest.mark.parametrize("coins", [{"BTC"}, {"CRV", "BNB", "XLM"}])
+def test_partly_published_day_raises_without_writing_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coins: set[str], path_part: str
+) -> None:
+    cache = _seed_bn_cache(tmp_path)
+    before = cache.read_bytes()
+    _patch_binance(monkeypatch, lambda u: 404 if path_part in u and _is_missing(u, coins) else None)
+    # BTC is required even when the caller's tradable set omits it.
+    with pytest.raises(RuntimeError, match="2026-12-27 is incomplete") as exc_info:
+        _run_bn_update(cache, required_symbols={"CRV-USD", "BNB-USD", "XLM-USD", "SOL-USD"})
+    for coin in coins:
+        assert f"{coin}-USD" in str(exc_info.value)
+    assert "SOL-USD" not in str(exc_info.value)
+    assert cache.read_bytes() == before
+
+
+def test_coin_not_tradable_on_hyperliquid_may_be_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = _seed_bn_cache(tmp_path)
+    _patch_binance(monkeypatch, lambda u: 404 if _is_missing(u, {"XLM"}) else None)
+    out = _run_bn_update(cache, required_symbols={"BTC-USD", "CRV-USD", "BNB-USD", "SOL-USD"})
+    last = out.loc[out["timestamp"] == pd.Timestamp("2026-12-27", tz="UTC"), "symbol"]
+    assert set(last) == {"BTC-USD", "CRV-USD", "BNB-USD", "SOL-USD"}
+
+
+def test_day_unpublished_for_every_coin_reports_older_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = _seed_bn_cache(tmp_path)
+    _patch_binance(monkeypatch, lambda u: 404 if "2026-12-27" in u else None)
+    out = _run_bn_update(cache)
+    assert out["timestamp"].max() == pd.Timestamp("2026-12-26", tz="UTC")
+    printed = capsys.readouterr().out
+    assert "[STALE]" in printed and "2026-12-27" in printed and "2026-12-26" in printed
+
+
+def test_same_day_rerun_fills_only_the_missing_coins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = _seed_bn_cache(tmp_path, drop_last=("CRVUSDT", "XLMUSDT"))
+    calls = _patch_binance(monkeypatch, lambda u: None)
+    out = _run_bn_update(cache)
+    last = out.loc[out["timestamp"] == pd.Timestamp("2026-12-27", tz="UTC"), "symbol"]
+    assert set(last) == {s.replace("USDT", "-USD") for s in _BN_SYMS}
+    assert calls and all("/CRVUSDT/" in u or "/XLMUSDT/" in u for u in calls)
+
+    # Complete cache: no further requests.
+    calls.clear()
+    _run_bn_update(cache)
+    assert calls == []
+
+
+def test_delisted_coin_blocks_one_book_date_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # CRV's last bar is 12-25, so on 12-27 it is no longer a "had a bar yesterday" coin.
+    cache = _seed_bn_cache(tmp_path)
+    bars = pd.read_parquet(cache)
+    bars.loc[~((bars["raw_symbol"] == "CRVUSDT") & (bars["timestamp"] > pd.Timestamp("2026-12-25", tz="UTC")))].to_parquet(
+        cache, index=False
+    )
+    _patch_binance(
+        monkeypatch, lambda u: 404 if _is_missing(u, {"CRV"}) or _is_missing(u, {"CRV"}, "2026-12-26") else None
+    )
+    out = _run_bn_update(cache)
+    assert out["timestamp"].max() == pd.Timestamp("2026-12-27", tz="UTC")
+
+
+@pytest.mark.parametrize("mode", ["missing_bar", "nan_score"])
+def test_binance_btc_unusable_on_book_date_fails_closed(tmp_path: Path, mode: str) -> None:
+    panel = _build_synthetic_panel(n_days=90)
+    last_ts = pd.to_datetime(panel["timestamp"], utc=True).max()
+    candles = _make_hl_candles(panel)
+    btc = panel["symbol"] == "BTC-USD"
+    if mode == "missing_bar":
+        panel = panel.loc[~(btc & (pd.to_datetime(panel["timestamp"], utc=True) == last_ts))]
+    else:
+        panel.loc[btc, "quote_volume"] = 1_000.0  # below the Binance 30d volume rule -> NaN score
+    with pytest.raises(ValueError, match="Binance BTC-USD has no (bar|valid score)"):
+        generate_live_snapshot(
+            panel_df=panel,
+            hl_active=_make_hl_active(panel),
+            hl_candles_df=candles,
+            out_dir=tmp_path / "sig",
+            paper_log_path=tmp_path / "paper.jsonl",
+            now_utc=last_ts + pd.Timedelta(days=1, hours=12),
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("status", [502, 404])
+def test_main_binance_failure_changes_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """CLI path: tradable coins reach the coverage check, and nothing on disk changes on failure."""
+    import scripts.live_carry_snapshot as live
+
+    today = pd.Timestamp.now(tz="UTC").floor("D")
+    days = [(today - pd.Timedelta(days=n)).strftime("%Y-%m-%d") for n in (6, 3, 2, 1)]
+    base_path, cache = tmp_path / "base.parquet", tmp_path / "delta.parquet"
+    _bn_bars(days[0], days[1]).to_parquet(base_path, index=False)
+    _bn_bars(days[2], days[2]).to_parquet(cache, index=False)
+    out_dir, paper_log = tmp_path / "sig", tmp_path / "paper.jsonl"
+    out_dir.mkdir()
+    (out_dir / "rankings_latest.json").write_text("{}", encoding="utf-8")
+    paper_log.write_text('{"sentinel":1}\n', encoding="utf-8")
+
+    _patch_binance(monkeypatch, lambda u: status if _is_missing(u, {"CRV"}, days[3]) else None)
+    monkeypatch.setattr(live, "fetch_hyperliquid_active_universe", lambda: {"BTC-USD": {}, "CRV-USD": {}})
+    hl_cache = tmp_path / "hl.parquet"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["x", "--panel-path", str(base_path), "--delta-cache", str(cache), "--out-dir", str(out_dir),
+         "--paper-log", str(paper_log), "--hl-candle-cache", str(hl_cache)],
+    )
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(RuntimeError, match="CRV"):
+        live.main()
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+def test_hl_response_with_only_an_old_bar_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import httpx
+
+    from scripts.live_carry_snapshot import update_hl_candles_cache
+
+    def _fake_post(self: httpx.Client, url: str, json: dict[str, object], **kwargs: object) -> httpx.Response:
+        day = "2026-12-26" if json["req"]["coin"] == "CRV" else "2026-12-27"  # type: ignore[index]
+        bar = {"t": int(pd.Timestamp(day, tz="UTC").timestamp() * 1000), "o": "10", "h": "11", "l": "9", "c": "10", "v": "5", "n": 1}
+        return httpx.Response(200, request=httpx.Request("POST", url), json=[bar])
+
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
+    update_hl_candles_cache(
+        ["BTC", "CRV"], seed_path=tmp_path / "none.parquet", cache_path=tmp_path / "hl.parquet", now_utc=_BN_NOW
+    )
+    printed = capsys.readouterr().out
+    assert "CRV: 200 OK with no closed daily bar for 2026-12-27 (newest returned: 2026-12-26)" in printed
+    assert "BTC:" not in printed

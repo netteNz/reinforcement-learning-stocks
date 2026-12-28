@@ -107,14 +107,22 @@ BINANCE_VISION_BASE = "https://data.binance.vision/data/futures/um"
 # Binance USD-M perp default interest rate per 8h funding interval (1 bp).
 _BINANCE_INTEREST_RATE_8H = 0.0001
 _BINANCE_CLAMP = 0.0005
+# A coin whose newest bar is within this many days of the target is retried from its own last bar.
+# Longer gaps are treated as delistings, so dead coins don't trigger hundreds of 404s per run.
+_LAG_LOOKBACK_DAYS = 7
 
 
 def _download_zip_csv_bytes(
     client: httpx.Client,
     url: str,
-    retries: int = 2,
+    retries: int = 3,
 ) -> bytes | None:
-    """Download a Binance Vision ZIP archive and return inner CSV bytes, or None on 404."""
+    """Return a Binance Vision archive's inner CSV bytes, or None only when it is a real 404.
+
+    Fails closed: any other HTTP status, transport error, or bad/empty ZIP raises RuntimeError after
+    `retries` attempts, so an outage can never be mistaken for "not published yet".
+    """
+    last_err: Exception | None = None
     for attempt in range(retries):
         try:
             resp = client.get(url)
@@ -124,19 +132,16 @@ def _download_zip_csv_bytes(
             with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
                 names = zf.namelist()
                 if not names:
-                    return None
+                    raise zipfile.BadZipFile("archive contains no files")
                 return zf.read(names[0])
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404:
-                return None
-            if attempt == retries - 1:
-                return None
-            time.sleep(0.3 * (2 ** attempt))
-        except (httpx.HTTPError, zipfile.BadZipFile):
-            if attempt == retries - 1:
-                return None
-            time.sleep(0.3 * (2 ** attempt))
-    return None
+        except (httpx.HTTPError, zipfile.BadZipFile) as exc:
+            last_err = exc
+            if attempt < retries - 1:
+                time.sleep(0.3 * (2 ** attempt))
+    raise RuntimeError(
+        f"Binance Vision download failed after {retries} attempts: {url} "
+        f"({type(last_err).__name__}: {last_err})"
+    ) from last_err
 
 
 def parse_1h_premium_csv_bytes(raw_bytes: bytes) -> pd.DataFrame:
@@ -235,25 +240,24 @@ def _fetch_symbol_delta(
     covered_months: set[str] = set()
     for ym in months_to_try:
         k_url = f"{BINANCE_VISION_BASE}/monthly/klines/{raw_symbol}/1d/{raw_symbol}-1d-{ym}.zip"
+        f_url = f"{BINANCE_VISION_BASE}/monthly/fundingRate/{raw_symbol}/{raw_symbol}-fundingRate-{ym}.zip"
+        p_url = f"{BINANCE_VISION_BASE}/monthly/premiumIndexKlines/{raw_symbol}/1d/{raw_symbol}-1d-{ym}.zip"
         k_bytes = _download_zip_csv_bytes(client, k_url)
         if k_bytes is None:
             continue
-        k_df, _ = parse_kline_csv_bytes(k_bytes)
-        if not k_df.empty:
-            kline_parts.append(k_df)
-            covered_months.add(ym)
-
-        f_url = f"{BINANCE_VISION_BASE}/monthly/fundingRate/{raw_symbol}/{raw_symbol}-fundingRate-{ym}.zip"
         f_bytes = _download_zip_csv_bytes(client, f_url)
-        if f_bytes is not None:
-            funding_bytes_parts.append(f_bytes)
-
-        p_url = f"{BINANCE_VISION_BASE}/monthly/premiumIndexKlines/{raw_symbol}/1d/{raw_symbol}-1d-{ym}.zip"
         p_bytes = _download_zip_csv_bytes(client, p_url)
-        if p_bytes is not None:
-            p_df = parse_premium_csv_bytes(p_bytes)
-            if not p_df.empty:
-                prem_1d_parts.append(p_df)
+        if f_bytes is None or p_bytes is None:
+            # Monthly files are published separately; use the daily archives until all three exist.
+            continue
+        k_df, _ = parse_kline_csv_bytes(k_bytes)
+        p_df = parse_premium_csv_bytes(p_bytes)
+        if k_df.empty or p_df.empty:
+            continue
+        kline_parts.append(k_df)
+        funding_bytes_parts.append(f_bytes)
+        prem_1d_parts.append(p_df)
+        covered_months.add(ym)
 
     # Fetch daily archives only for days not covered by completed monthly archives.
     # Start 1 day early on 1h premium so the first day's 00:00Z settlement has 16:00..23:00Z history.
@@ -353,7 +357,36 @@ def _fetch_symbol_delta(
     else:
         funding_df = recon_funding
 
-    return assemble_symbol_frame(klines_df, funding_df, prem_df, raw_symbol)
+    frame = assemble_symbol_frame(klines_df, funding_df, prem_df, raw_symbol)
+    # A price bar without funding or basis is only partly published. Rolling score features would
+    # silently average fewer days, so treat it like a missing bar and let the caller decide.
+    return frame.dropna(subset=["funding_1d", "basis_close"]).reset_index(drop=True)
+
+
+def _check_published_coverage(
+    known: pd.DataFrame,
+    required_symbols: set[str],
+    expected_date: pd.Timestamp,
+) -> None:
+    """Raise if the newest Binance day is only partly published; report if it is older than expected."""
+    latest = pd.Timestamp(known["timestamp"].max())
+    present = set(known.loc[known["timestamp"] == latest, "symbol"])
+    # Compare with the previous day only: a real delisting then blocks one book date, not every later one.
+    previous = set(known.loc[known["timestamp"] == latest - pd.Timedelta(days=1), "symbol"])
+    missing = sorted((previous & required_symbols) - present)
+    if missing:
+        raise RuntimeError(
+            f"Binance Vision data for {latest.strftime('%Y-%m-%d')} is incomplete: {len(missing)} "
+            f"tradable coin(s) with a bar the previous day have none [{', '.join(missing)}]. "
+            f"Cache not written; rerun later, or pass an earlier --as-of."
+        )
+    if latest < expected_date:
+        print(
+            f"  [STALE] Binance Vision has not published {expected_date.strftime('%Y-%m-%d')} for any "
+            f"coin yet; newest available date is {latest.strftime('%Y-%m-%d')}, so the book will be "
+            f"dated {latest.strftime('%Y-%m-%d')}.",
+            flush=True,
+        )
 
 
 def update_binance_delta_cache(
@@ -362,8 +395,15 @@ def update_binance_delta_cache(
     symbols: tuple[str, ...] = UNIVERSE_56,
     max_workers: int = 16,
     as_of: str | None = None,
+    required_symbols: set[str] | None = None,
+    now_utc: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """Incrementally fetch missing Binance Vision daily/monthly rows after base_panel."""
+    """Incrementally fetch missing Binance Vision daily/monthly rows after base_panel.
+
+    Fails closed: raises without writing the cache if any symbol's download fails, or if the newest
+    day is missing for a coin in `required_symbols` (dashboard symbols tradable on Hyperliquid;
+    default all) that had a bar the day before. BTC-USD is always required.
+    """
     base_max_ts = pd.to_datetime(base_panel["timestamp"], utc=True).max()
     cached_delta = pd.DataFrame()
     if delta_cache_path.exists():
@@ -371,37 +411,60 @@ def update_binance_delta_cache(
         if not cached_delta.empty:
             cached_delta["timestamp"] = pd.to_datetime(cached_delta["timestamp"], utc=True)
 
-    today_utc = pd.Timestamp.now(tz="UTC").floor("D")
+    today_utc = (now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")).floor("D")
     target_end = (
         min(pd.Timestamp(as_of, tz="UTC").floor("D"), today_utc - pd.Timedelta(days=1))
         if as_of
         else today_utc - pd.Timedelta(days=1)
     )
 
-    last_known_ts = base_max_ts
-    if not cached_delta.empty:
-        last_known_ts = max(last_known_ts, cached_delta["timestamp"].max())
+    if base_max_ts >= target_end:
+        return cached_delta  # Entirely inside the frozen base panel.
 
-    if last_known_ts >= target_end:
+    if required_symbols is None:
+        required_symbols = {binance_to_dashboard_symbol(sym) for sym in symbols}
+    required_symbols = set(required_symbols) | {HEDGE_SYMBOL}
+
+    def _known_bars(delta: pd.DataFrame) -> pd.DataFrame:
+        cols = ["symbol", "timestamp"]
+        bars = pd.concat([base_panel[cols], delta[cols]] if not delta.empty else [base_panel[cols]])
+        bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
+        return bars.loc[bars["timestamp"] <= target_end]
+
+    known = _known_bars(cached_delta)
+    last_known_ts = pd.Timestamp(known["timestamp"].max())
+    last_by_sym = known.groupby("symbol")["timestamp"].max().to_dict()
+    first_delta_day = base_max_ts + pd.Timedelta(days=1)
+    lag_floor = target_end - pd.Timedelta(days=_LAG_LOOKBACK_DAYS)
+
+    # Re-fetch one overlapping day so trailing fwd_funding_1d stays complete. Coins that recently
+    # fell behind the others restart from their own last bar, so a rerun repairs a partial cache.
+    default_start = max(first_delta_day, last_known_ts)
+    starts: dict[str, pd.Timestamp] = {}
+    for raw_sym in symbols:
+        last_ts = last_by_sym.get(binance_to_dashboard_symbol(raw_sym))
+        if last_ts is not None and lag_floor <= last_ts < last_known_ts:
+            starts[raw_sym] = max(first_delta_day, last_ts)
+        elif last_known_ts < target_end:
+            starts[raw_sym] = default_start
+    if not starts:
         return cached_delta
-
-    # Re-fetch one overlapping day so trailing fwd_funding_1d stays complete.
-    daily_start = max(base_max_ts + pd.Timedelta(days=1), last_known_ts)
-    if daily_start > target_end:
-        daily_start = target_end
 
     # Only probe completed monthly archives prior to today's UTC month.
     current_ym = today_utc.strftime("%Y-%m")
-    months_range = pd.period_range(start=daily_start.strftime("%Y-%m"), end=target_end.strftime("%Y-%m"), freq="M")
-    months_to_try = [p.strftime("%Y-%m") for p in months_range if p.strftime("%Y-%m") < current_ym]
+
+    def _months_from(start: pd.Timestamp) -> list[str]:
+        months = pd.period_range(start=start.strftime("%Y-%m"), end=target_end.strftime("%Y-%m"), freq="M")
+        return [p.strftime("%Y-%m") for p in months if p.strftime("%Y-%m") < current_ym]
 
     print(
-        f"Syncing Binance Vision delta: {daily_start.strftime('%Y-%m-%d')}..{target_end.strftime('%Y-%m-%d')} "
-        f"(months={months_to_try}, symbols={len(symbols)})...",
+        f"Syncing Binance Vision delta: {min(starts.values()).strftime('%Y-%m-%d')}..{target_end.strftime('%Y-%m-%d')} "
+        f"(months={_months_from(min(starts.values()))}, symbols={len(starts)})...",
         flush=True,
     )
     t0 = time.monotonic()
     parts: list[pd.DataFrame] = []
+    failed: list[tuple[str, Exception]] = []
     limits = httpx.Limits(max_connections=max_workers * 2, max_keepalive_connections=max_workers)
     with httpx.Client(
         timeout=15.0,
@@ -411,8 +474,8 @@ def update_binance_delta_cache(
     ) as client:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             futs = {
-                pool.submit(_fetch_symbol_delta, client, sym, months_to_try, daily_start, target_end): sym
-                for sym in symbols
+                pool.submit(_fetch_symbol_delta, client, sym, _months_from(start), start, target_end): sym
+                for sym, start in starts.items()
             }
             for fut in concurrent.futures.as_completed(futs):
                 sym = futs[fut]
@@ -421,7 +484,14 @@ def update_binance_delta_cache(
                     if not df_sym.empty:
                         parts.append(df_sym)
                 except Exception as exc:
-                    print(f"  [warn] delta fetch failed for {sym}: {exc}", flush=True)
+                    failed.append((sym, exc))
+    if failed:
+        failed.sort(key=lambda pair: pair[0])
+        first_exc = failed[0][1]
+        raise RuntimeError(
+            f"Binance Vision delta fetch failed for {len(failed)} symbol(s) "
+            f"[{', '.join(sym for sym, _ in failed)}]; cache not written. First error: {first_exc}"
+        ) from first_exc
 
     elapsed = time.monotonic() - t0
     if parts:
@@ -433,17 +503,19 @@ def update_binance_delta_cache(
             .sort_values(["timestamp", "symbol"], kind="mergesort")
             .reset_index(drop=True)
         )
+        _check_published_coverage(_known_bars(combined), required_symbols, target_end)
         delta_cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = delta_cache_path.with_suffix(".parquet.tmp")
         combined.to_parquet(tmp_path, index=False)
         os.replace(tmp_path, delta_cache_path)
         print(
-            f"  Synced {len(new_delta)} new rows across {len(parts)}/{len(symbols)} symbols "
+            f"  Synced {len(new_delta)} new rows across {len(parts)}/{len(starts)} symbols "
             f"in {elapsed:.1f}s (cache total={len(combined)}, max={combined['timestamp'].max().strftime('%Y-%m-%d')})",
             flush=True,
         )
         return combined
 
+    _check_published_coverage(known, required_symbols, target_end)
     print(f"  No new Binance Vision daily archives available yet ({elapsed:.1f}s).", flush=True)
     return cached_delta
 
@@ -548,7 +620,7 @@ def update_hl_candles_cache(
     Always drops unfinished UTC bars (`timestamp >= today_utc`) both on load and after fetch so
     partial intraday volume bars (like an in-progress UTC candle) never enter the 30d ADV.
     Fails closed: if any coin exhausts retries on HTTP/JSON/schema errors, raises RuntimeError
-    without writing `cache_path`. A 200 OK response with no closed bar is logged and treated as
+    without writing `cache_path`. A 200 OK response lacking the newest closed bar is logged and treated as
     ineligible rather than a fetch failure.
     """
     today_utc = (now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")).floor("D")
@@ -599,10 +671,16 @@ def update_hl_candles_cache(
                 if raw_candles and parsed.empty:
                     raise ValueError(f"Unparseable non-empty candleSnapshot payload for {raw_coin}")
                 norm = _normalize_hl_candles(parsed, today_utc=today_utc)
-                if norm.empty:
+                # Requests start at the last cached bar, so a lagging coin returns that old bar
+                # rather than an empty list; compare dates instead of testing for empty.
+                newest = norm["timestamp"].max() if not norm.empty else None
+                expected = target_end - pd.Timedelta(days=1)
+                if newest is None or newest < expected:
+                    newest_txt = newest.strftime("%Y-%m-%d") if newest is not None else "none"
                     print(
-                        f"  [HL candles] {raw_coin}: 200 OK with no closed daily bar before "
-                        f"{target_end.strftime('%Y-%m-%d')}; treating missing bars as ineligible.",
+                        f"  [HL candles] {raw_coin}: 200 OK with no closed daily bar for "
+                        f"{expected.strftime('%Y-%m-%d')} (newest returned: {newest_txt}); "
+                        f"treating missing bars as ineligible.",
                         flush=True,
                     )
                 return norm
@@ -833,6 +911,17 @@ def generate_live_snapshot(
     X = spec.compute_features(panel, cfg)
     scores = spec.fit_predict(X.iloc[:0], pd.Series(dtype=float), X, cfg)
     scored_all = panel.assign(score=scores)
+
+    # Without a scored BTC row on the book date the beta hedge would silently become zero.
+    btc_scored = scored_all.loc[
+        (scored_all["symbol"] == HEDGE_SYMBOL) & (scored_all["timestamp"] == latest_panel_ts), "score"
+    ]
+    if btc_scored.empty or not np.isfinite(btc_scored.astype(float)).all():
+        reason = "bar" if btc_scored.empty else "valid score"
+        raise ValueError(
+            f"Binance {HEDGE_SYMBOL} has no {reason} for book date "
+            f"{latest_panel_ts.strftime('%Y-%m-%d')}; refusing to publish unhedged book"
+        )
 
     # Restrict execution universe to active Hyperliquid perps (always retaining BTC-USD hedge).
     allowed_syms = set(hl_active.keys()) | {HEDGE_SYMBOL}
@@ -1177,17 +1266,19 @@ def main() -> None:
         elif args.hl_candle_cache.exists() or HL_PANEL_PATH.exists():
             hl_candles_df = load_seed_hl_candles(seed_path=HL_PANEL_PATH, cache_path=args.hl_candle_cache)
     else:
+        # Fetched first: the Binance coverage check needs to know which coins are tradable.
+        hl_active = fetch_hyperliquid_active_universe()
         delta_df = update_binance_delta_cache(
             base_panel,
             delta_cache_path=args.delta_cache,
             as_of=args.as_of,
+            required_symbols=set(hl_active),
         )
         panel = (
             pd.concat([base_panel, delta_df], ignore_index=True)
             if not delta_df.empty
             else base_panel
         )
-        hl_active = fetch_hyperliquid_active_universe()
         base_syms = set(panel["symbol"].astype(str).unique())
         overlap_coins = sorted(
             {meta["hl_coin"] for sym, meta in hl_active.items() if sym in base_syms or sym == HEDGE_SYMBOL}
