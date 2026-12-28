@@ -58,3 +58,24 @@
 1. **Commit & PR `exp/crypto-carry-v3`** so the `3990X` + `3090 Ti` / `3080` rig pulls the causal beta-hedge harness.
 2. **Workstation scale-out:** expand to **`--interval 4h`** and **100+ USD-M perp pairs** with GPU `rank:pairwise` / `lambdarank`, testing `b30_hedged` on truly unseen `4h` / newer data.
 3. **US-venue validation:** replay funding rates, margin rules, and slippage on **Hyperliquid** / **dYdX v4** (Binance Futures is US geo-blocked). `production_ready` remains `false`.
+
+---
+
+## 5. Addendum: Look-Ahead Coin Selection Fix (2026-12-28)
+
+Fixed 2026-12-28: `long_short_bucket_metrics` dropped coins with no next-day return **before ranking** (look-ahead), and booked 0 for a coin still held after losing its score. Configs are unchanged and the holdout was not touched. The numbers above and `leaderboard.csv` are the original, pre-fix results.
+
+Primary trial `b30_hedged_t3_vt15`, dev only, `5/5` bps:
+
+| Case | Net SR | Max DD | DSR(6) | Gates |
+|---|---:|---:|---:|---:|
+| Old (pre-fix) | `+1.698` | `-22.3%` | `0.992` | 3/3 |
+| Flat (missing = 0) | `+1.678` | `-22.3%` | `0.991` | 3/3 |
+| **Best known** | **`+1.691`** | `-22.3%` | `0.992` | **3/3** |
+| Stress, -50% | `+1.724` | `-22.3%` | `0.993` | 3/3 |
+| Stress, +50% | `+1.595` | `-22.3%` | `0.985` | 3/3 |
+
+- **Best known** is the deciding case: real price moves across archive gaps of up to 5 days, price-only returns for ICP (funding missing May 2021 to June 2022), and 0 where a coin's data ends.
+- **Stress** assumes a 50% fall or rise wherever a held coin's data ends.
+- **Passes in every case.** Counting all 27 v1-v3 carry trials instead of 6, the best-known DSR is `0.951`, so significance is borderline once the full search is counted. (Information only; the gate uses 6.)
+- Reproduce: `python scripts/check_missing_return_impact.py --exp crypto_carry_v3` (all trials in `missing_return_check.csv`).
