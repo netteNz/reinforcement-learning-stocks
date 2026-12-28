@@ -22,6 +22,7 @@ from experiments.crypto_carry_v1.spec import (
     FEATURE_COLS,
     _build_synthetic_panel,
     compute_forward_total_return,
+    compute_realized_return,
     get_spec,
 )
 from src.research.runner import merge_shards, run_worker
@@ -111,6 +112,44 @@ def test_forward_total_return_funding_sign_and_gap_nan() -> None:
     assembled = assemble_symbol_frame(k_df, pd.DataFrame(), pd.DataFrame(), "BTCUSDT")
     assert assembled["symbol"].iloc[0] == "BTC-USD"
     assert assembled["taker_buy_ratio"].iloc[0] == pytest.approx(0.6)
+
+
+def _closes(sym: str, start: str, closes: list[float], funding: float = 0.0) -> pd.DataFrame:
+    ts = pd.date_range(start, periods=len(closes), tz="UTC")
+    return pd.DataFrame({"timestamp": ts, "symbol": sym, "close": closes, "fwd_funding_1d": funding})
+
+
+def test_realized_return_uses_best_known_price_for_pnl() -> None:
+    panel = pd.concat(
+        [
+            _closes("LIVE", "2022-01-01", [100.0] * 20),
+            _closes("DIES", "2022-01-01", [100.0, 80.0, 1.0], funding=0.01),
+            _closes("NOFUND", "2022-01-01", [100.0, 71.0, 71.0, 71.0], funding=np.nan),
+            _closes("GAP", "2022-01-01", [100.0]),
+            _closes("GAP", "2022-01-05", [110.0] * 16),
+            _closes("HALT", "2022-01-01", [100.0]),
+            _closes("HALT", "2022-01-12", [50.0] * 9),
+        ],
+        ignore_index=True,
+    )
+
+    def on(ret: pd.Series, sym: str, day: str) -> float:
+        mask = (panel["symbol"] == sym) & (panel["timestamp"] == pd.Timestamp(day, tz="UTC"))
+        return float(ret[mask].iloc[0])
+
+    one = compute_realized_return(panel, horizon_days=1)
+    assert on(one, "NOFUND", "2022-01-01") == pytest.approx(-0.29)
+    assert on(one, "GAP", "2022-01-01") == pytest.approx(0.10)
+    assert np.isnan(on(one, "DIES", "2022-01-03"))  # no later price exists
+    assert np.isnan(on(one, "HALT", "2022-01-01"))  # an 11-day move is not one day's return
+    seven = compute_realized_return(panel, horizon_days=7)
+    # Collapse inside the window: exit at the last close, less two days of funding.
+    assert on(seven, "DIES", "2022-01-01") == pytest.approx(-0.99 - 0.02)
+    # The window runs past the end of the whole panel: unknown, not a delisting.
+    assert np.isnan(on(seven, "LIVE", "2022-01-15"))
+
+    fwd = compute_forward_total_return(panel, horizon_days=1)
+    pd.testing.assert_series_equal(one[fwd.notna()], fwd.dropna(), check_names=False)
 
 
 def test_compute_features_strict_causality_prefix_invariance() -> None:

@@ -16,6 +16,9 @@ import pandas as pd
 _DASHBOARD_SYMBOL_RE = re.compile(r"^[A-Z0-9.\-]{1,12}$")
 _VALID_MARKETS = frozenset({"stocks", "crypto"})
 REQUIRED_PANEL_COLS = ("timestamp", "symbol", "close", "fwd_return")
+# Optional panel column: best-known P&L return for coins whose `fwd_return` is missing. Used only
+# to score portfolios. Training targets and rank IC always use `fwd_return`.
+REALIZED_RETURN_COL = "realized_return"
 
 
 @dataclass(frozen=True)

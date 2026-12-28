@@ -104,3 +104,24 @@
 2. **True beta-neutralization (`crypto_carry_v3`):** hedge residual 30d rolling `BTC` beta to `0.00` (eliminates the `-0.15` short-beta drag during rallies like `2026Q3`).
 3. **Scale on 3990X + 3090 Ti / 3080:** expand to `--interval 4h` and 100+ USD-M perp pairs with GPU LightGBM/XGBoost ranking loss (`rank:pairwise`) and paper-execution slippage tracking before considering live capital (`production_ready` remains `false`).
 4. **Parallel track:** Track 2 (`edgar_diff_v1`) FinBERT + Q4 14B pilot on local RTX 5070 Ti (16 GB `cu128`) or 32B on your friend's 3090 Ti (24 GB).
+
+---
+
+## 6. Addendum: Look-Ahead Coin Selection Fix (2026-12-28)
+
+Fixed 2026-12-28: `long_short_bucket_metrics` dropped coins with no next-day return **before ranking** (look-ahead), and booked 0 for a coin still held after losing its score. Configs are unchanged and the holdout was not touched. The numbers above and `leaderboard.csv` are the original, pre-fix results.
+
+Primary trial `carry_taker_t3_vt15`, dev only, `5/5` bps:
+
+| Case | Net SR | Max DD | DSR(6) | Gates |
+|---|---:|---:|---:|---:|
+| Old (pre-fix) | `+1.541` | `-21.1%` | `0.982` | 3/3 |
+| Flat (missing = 0) | `+1.526` | `-21.1%` | `0.980` | 3/3 |
+| **Best known** | **`+1.536`** | `-21.1%` | `0.981` | **3/3** |
+| Stress, -50% | `+1.569` | `-21.1%` | `0.984` | 3/3 |
+| Stress, +50% | `+1.456` | `-21.1%` | `0.971` | **2/3 (SR)** |
+
+- **Best known** is the deciding case, and what the harness now computes by default: real price moves across archive gaps of up to 5 days, price-only returns for ICP (funding missing May 2021 to June 2022), and 0 where a coin's data ends.
+- **Stress** assumes a 50% fall or rise wherever a held coin's data ends.
+- **Fragile:** passes on the best-known data, but its margin over the `1.5` gate is too thin to survive the +50% stress.
+- Reproduce: `python scripts/check_missing_return_impact.py --exp crypto_carry_v2` (all trials in `missing_return_check.csv`).
