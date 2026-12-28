@@ -1,10 +1,31 @@
 # Project State: Reinforcement Learning Stocks
-**Date:** December 27, 2026 (historical sections below: May–December 26, 2026)  
-**Phase:** Isolated Cross-Sectional Research — Track 1 Holdout Passed; Track 2 Pinned as Next Open Item
+**Date:** December 28, 2026 (historical sections below: May–December 27, 2026)  
+**Phase:** Isolated Cross-Sectional Research — Carry v3 Merged, Live Cross-Venue Oracle & TradeView Carry Book Deployed; Phase 4 Queued
 
 ---
 
-## STATUS & DIRECTION ADDENDUM — 2026-12-27 (current)
+## STATUS & DIRECTION ADDENDUM — 2026-12-28 (current)
+
+- **Legacy RL / Production Gate (Unchanged):** `0` tickers are `production_ready: true` in `staging/models/ensemble_config.json`; single-stock PPO training and daily price-signal search remain **CLOSED**.
+- **Completed / Merged on `main`:**
+  - **Track 2 (`edgar_diff_v1`, PR #6 `bc9209f`, `experiments/edgar_diff_v1/REPORT.md`):** 25-stock 3-layer SEC EDGAR `10-K`/`10-Q` filing-diff pilot (`672` scored diffs, `46,625` panel rows, holdout locked `>= 2025-11-01`). `lexical_only` top trial (`Mean IC +0.0405`, `IC-IR +0.209`, `Net SR -0.019`, `Max DD -20.4%`, pre-purge `DSR(6) 0.1190`, `1/3` gates); FinBERT/LLM layers degraded net Sharpe (`-0.084` to `-0.364`). Verdict: **NO-GO at 25 stocks** — scale breadth with `max_stale_days=130` (`edgar_diff_v2`).
+  - **Track 1 (`crypto_carry_v3`, PR #7 `35fc2c1`, `experiments/crypto_carry_v3/REPORT.md`):** Causal 30d/60d rolling `BTC`-beta hedge overlay on cached 56-coin `1d` panel (holdout locked `>= 2025-11-01`). Original pre-fix `b30_hedged_t3_vt15` (`Net SR +1.698`, `Max DD -22.3%`, `DSR(6) 0.9920`, continuous dev `BTC` beta `-0.0340 → -0.0064`).
+  - **Look-Ahead Coin Selection, Tranche & Vault Boundary Fixes (PR #11 `2828ccc`, PR #12 `0e76ef6`, `scripts/check_missing_return_impact.py`):** Removed `fwd_return` filtering before cross-sectional ranking, booked real returns and beta for unscored tranche-held coins, and scored crypto portfolios on best-known `realized_return`. PR #12 then purged dev labels that crossed the holdout boundary (`n_periods` `1,725 -> 1,724`). Dev best-known after both (`5/5` bps, holdouts untouched, `leaderboard.csv` preserved): **`crypto_carry_v3` `b30_hedged_t3_vt15` = `+1.698` Net SR** (`3/3` gates across every stress case; `DSR(27) = 0.953` across all 27 v1–v3 trials); **`crypto_carry_v2` `carry_taker_t3_vt15` = `+1.543` Net SR** (`3/3` best-known, **fragile**: at `+1.463` under `+50%` terminal stress it **fails the `1.5` Sharpe gate, `2/3`**).
+  - **US-Venue Check (`hyperliquid_carry_v1`, PR #8 `d6c34c7`, `experiments/hyperliquid_carry_v1/REPORT.md`):** Pre-registered HL-native signal **FAIL** (`-0.488` Net SR, `-30.8%` Max DD). Post-hoc Cross-Venue Oracle (`data.binance.vision` signal → Hyperliquid execution) reproduced at `+2.144` only before Hyperliquid liquidity gating (`28%` of coin-days failed HL's `$1M` 30d ADV / 30-bar rule); **corrected HL-eligible dev result: `+1.318` Net SR @ `10 bp` RT** (`+1.063` @ `19 bp` RT, `-14.4%` Max DD, `886` dev days) — below the `1.5` gate; forward paper-tracking only (`production_ready: false`). **Delay caveat:** these figures trade at the UTC close, but Binance Vision published each of the last 5 days' files 8-11h later. Trading 1 day late gives `+1.066` @ `10 bp` / `+0.814` @ `19 bp` (`-23.6%` Max DD @ `10 bp`).
+  - **TradeView Carry Book UI (`trading-dashboard` PR #3 `1f940fb`, live on Pi):** `GET /api/rankings` (strict `RL_SIGNALS_DIR` scoping), `RLAgentMetrics` Carry Book (`RESEARCH ONLY`), 3-state `rlTradeMarkers` (`Long`/`Short`/`Hedge`/`Exit`), `text-muted` contrast token, single-row toolbar. Note: Pi currently serves the pre-fix `2026-12-26` v1 export (`4` ineligible 30d legs: `ATOM`, `COMP`, `TIA`, `FIL`, and mislabeled `1.698` Sharpe) pending review & sync.
+- **Live Oracle (Merged):**
+  - **PR #9 (`09eee03`):** Fixed v2 weight export contract (`validation.py`, `contract.py`, `runner.py`, `run_experiment.py`), merged PR #8/#11, enforced Hyperliquid 30d `$1M` ADV / 30-bar eligibility in `scripts/live_carry_snapshot.py` (24h volume warning only; mid-tranche rolloff retention labeled `tranche_rolloff_ineligible`; partial UTC day guard; strict JSON `null`s with `allow_nan=False`; `rule_version`-keyed paper log preserving legacy `2026-12-26` v1 entry byte-identical; honest cross-venue `research_metrics` matched on `trial_name == "b30_hedged_t3_vt15"`). Fails closed: a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written.
+
+### Open Items & Phase 4 Queue (Ordered)
+1. **Next: forward paper test.** Nothing scores the paper log yet. Build one daily command (snapshot, score, Pi sync) that measures P&L from the Hyperliquid prices available when the book was logged, against pre-registered rules. Paper only.
+2. **Review & sync refreshed Carry Book to Pi:** Compare old v1 vs new `hl_elig_30d_1m_v2` `2026-12-26` books before syncing to Pi (currently Pi sync is OFF); optional compact `1D` marker labels in `trading-dashboard/frontend/src/lib/bars.js`.
+3. **Phase 4A (local RTX 5070 Ti):** Patch `experiments/crypto_carry_v1/fetch_data.py` (`parse_*_csv_bytes`) for true `4h` bucketing + GPU `xgboost` ranker (`device="cuda"`, `rank:pairwise`/`rank:ndcg`).
+4. **Phase 4B (local CPU):** `edgar_diff_v2` lexical-only breadth (`100–150` mid/small-caps, `max_stale_days=130`, `--skip-finbert --skip-llm`).
+5. **Phase 4C (`3990X` + `3090 Ti` overnight):** `500+` stocks × Gemma-4 LLM scoring (`llm_risk_delta` if Layer 1 clears breadth→Sharpe conversion).
+
+---
+
+## STATUS & DIRECTION ADDENDUM — 2026-12-27 (superseded above)
 
 - **Legacy RL / Production Gate (Unchanged):** `0` tickers are `production_ready: true` in `staging/models/ensemble_config.json`; single-stock PPO training and daily price-signal search remain **CLOSED**; `EnsembleAgent` (`src/trading_agent.py`) enforces the safety guard.
 - **Active Research Architecture (`src/research/`):** Anti-overfit cross-sectional harness (`contract.py`, `validation.py`, `runner.py`, `display.py` Rich CLI viewer, `scripts/run_experiment.py`), multi-worker / dual-GPU sharding, TradeView `schema_version: 2` export contract (`production_ready: false`), and workstation container/handoff (`Dockerfile.research`, `docs/WORKSTATION_HANDOFF.md`) merged via PRs #2–#4.

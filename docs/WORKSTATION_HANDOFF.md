@@ -93,9 +93,14 @@ Recommended GPU assignment:
 | Experiment | Status | Notes |
 |---|---|---|
 | `crypto_carry_v1` | Completed (`PR #3`) | Cached 56-coin USD-M perp panel (`2021-01` → `2026-11`) and alpha-trap diagnostics |
-| `crypto_carry_v2` | **Holdout Passed** (`PR #4`) | `carry_taker_t3_vt15`: `+1.595` net Sharpe, `+39.5%` net, `-12.2%` max DD on 394-day holdout; caveat: `-0.151` `BTC` beta (`2026Q3` `-9.0%`) |
-| `crypto_carry_v3` | **Next Workstation Target** | 30d rolling `BTC`-beta hedge to `0.00`, `--interval 4h`, 100+ USD-M perp pairs, GPU `rank:pairwise` |
-| `edgar_diff_v1` | **Pinned Local Pilot → Scale-Out** | 25–50 stock local pilot first, then 500+ ticker scale-out on 3990X + 3090 Ti / 3080 (`experiments/edgar_diff_v1/HYPOTHESIS.md`) |
+| `crypto_carry_v2` | **Holdout Passed** (`PR #4`, re-checked `PR #11`/`#12`) | `carry_taker_t3_vt15`: `+1.595` net Sharpe, `-12.2%` max DD on 394-day holdout (`-0.151` `BTC` beta). Post-PR #12 dev best-known `+1.543` (`3/3`), **fragile**: `+1.463` under `+50%` terminal stress **fails the `1.5` Sharpe gate (`2/3`)** |
+| `edgar_diff_v1` | **Merged — Pilot NO-GO** (`PR #6`) | 25-stock 3-layer pilot (`672` diffs, holdout locked). `lexical_only` `Mean IC +0.0405`, `Net SR -0.019` (`1/3` gates); FinBERT/LLM degraded Sharpe |
+| `crypto_carry_v3` | **Merged — Dev Passed** (`PR #7`, re-checked `PR #11`/`#12`) | Causal 30d `BTC`-beta hedge (`b30_hedged_t3_vt15`, holdout locked): post-PR #12 dev best-known `+1.698` Net SR (`3/3` gates in all stress cases; `DSR(27) = 0.953`; original pre-fix figure also `+1.698`, by coincidence, dev `BTC` beta `-0.0340 → -0.0064`) |
+| `hyperliquid_carry_v1` | **Merged** (`PR #8` `d6c34c7`) | HL-native pre-registered signal **FAIL** (`-0.488` Net SR). Post-hoc Cross-Venue Oracle (`data.binance.vision` → Hyperliquid) corrected from un-gated `+2.144` to **`+1.318` Net SR @ `10 bp` RT** (`+1.063` @ `19 bp` RT, `-14.4%` Max DD) after HL `$1M` 30d ADV / 30-bar rule — below `1.5` gate; paper-tracking only. **Delay caveat:** these figures trade at the UTC close, but Binance Vision published each of the last 5 days' files 8-11h later. Trading 1 day late gives `+1.066` @ `10 bp` / `+0.814` @ `19 bp` (`-23.6%` Max DD @ `10 bp`). |
+| `live_carry_snapshot.py` | **Merged** (`PR #9` `09eee03`) | v2 weight export contract + `scripts/live_carry_snapshot.py`: Hyperliquid 30d `$1M`/30-bar rule, strict JSON `null`s, `rule_version` paper log, honest cross-venue `research_metrics`. **Fails closed:** a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written |
+| **Phase 4A** | **Queued (Local RTX 5070 Ti)** | Patch `experiments/crypto_carry_v1/fetch_data.py` for true `4h` bucketing + GPU `xgboost` ranker (`device="cuda"`, `rank:pairwise`/`rank:ndcg`) |
+| **Phase 4B** | **Queued (Local CPU)** | `edgar_diff_v2` lexical-only breadth (`100–150` mid/small-caps, `max_stale_days=130`, `--skip-finbert --skip-llm`) |
+| **Phase 4C** | **Queued (`3990X` + `3090 Ti`)** | `500+` stocks × Gemma-4 LLM scoring (`llm_risk_delta` if Layer 1 clears breadth→Sharpe conversion) |
 
 ---
 

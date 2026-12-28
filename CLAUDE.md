@@ -1,7 +1,7 @@
 # Claude Instructions for RL Stocks Trading Bot
 
 **Project:** Reinforcement Learning Trading Bot / Isolated Quant Research Harness  
-**Last Updated:** 2026-12-27  
+**Last Updated:** 2026-12-28  
 **Python Environment:** `.venv/` (use `.venv/Scripts/python` on Windows, `.venv/bin/python3` on macOS/Linux)
 
 ---
@@ -10,12 +10,16 @@
 
 A **multi-seed RL ensemble trading system** (legacy track, closed) alongside an active **isolated cross-sectional quant research harness (`src/research/`)** with purged walk-forward CV, multi-trial DSR, dual-GPU sharding, and TradeView v2 export.
 
-**Current Status (2026-12-27):**
+**Current Status (2026-12-28):**
 - **0 tickers are `production_ready: true`** in `staging/models/ensemble_config.json` (NVDA, AMD, MU, AMZN, GOOGL are `false`; AAPL is `"monitor"`).
 - **Single-stock PPO training and daily price-signal search are CLOSED** after Stages 1–3 (`sessions/session-2026-12-10-s1-s3-conclusions.md`).
 - **Equity market-timing (200-day SMA trend rule, `halfway` buy-back rule, recovery rules) is PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`).
-- **Active research harness (`src/research/`):** Track 1 (`crypto_carry_v2`, `experiments/crypto_carry_v2/REPORT.md`) cleared 3/3 dev gates and passed the single-shot 394-day holdout (`carry_taker_t3_vt15`: `+1.595` net Sharpe, `-12.2%` max DD, caveat: `-0.151` `BTC` beta).
-- **Pinned open roadmap:** 1) Track 2 `edgar_diff_v1` local pilot (`experiments/edgar_diff_v1/HYPOTHESIS.md`), 2) `crypto_carry_v3` beta-neutral workstation scale-out, 3) US-venue carry validation (Hyperliquid / dYdX v4), 4) TradeView v2 UI integration. See `PROJECT_STATE.md` and `docs/WORKSTATION_HANDOFF.md`.
+- **Track 1 (`crypto_carry_v2` PR #4, `crypto_carry_v3` PR #7, look-ahead fix PR #11 `2828ccc`):** `v2` passed the single-shot 394-day holdout (`carry_taker_t3_vt15`: `+1.595` net Sharpe, `-12.2%` max DD); `v3` added causal 30d `BTC`-beta hedging (`b30_hedged_t3_vt15`, holdout locked). After PR #11 removed look-ahead `fwd_return` coin selection and fixed unscored tranche P&L/beta accounting, and PR #12 purged labels that crossed into the holdout, dev best-known results are: `v3` **`+1.698` Net SR** (`3/3` gates in every stress case; `DSR(27) = 0.953` across all 27 v1–v3 trials); `v2` **`+1.543` Net SR** (`3/3` best-known, **fragile**: at `+1.463` under `+50%` terminal stress it **fails the `1.5` Sharpe gate, `2/3`**).
+- **Track 2 (`edgar_diff_v1` PR #6):** 25-stock pilot merged (`lexical_only`: `Mean IC +0.0405`, `Net SR -0.019`, `1/3` gates; FinBERT/LLM degraded Sharpe); holdout locked. Scale breadth via `edgar_diff_v2` (`max_stale_days=130`).
+- **US-venue check (`hyperliquid_carry_v1` PR #8 `d6c34c7`, merged):** Pre-registered HL-native signal **FAIL** (`-0.488` Net SR). Post-hoc Cross-Venue Oracle (`data.binance.vision` → Hyperliquid) corrected from un-gated `+2.144` to **`+1.318` Net SR @ `10 bp` RT** (`+1.063` @ `19 bp` RT, `-14.4%` Max DD, `886` dev days) once Hyperliquid's `$1M` 30d ADV / 30-bar eligibility applies — below the `1.5` gate; forward paper-tracking only (`production_ready: false`). **Delay caveat:** these figures trade at the UTC close, but Binance Vision published each of the last 5 days' files 8-11h later. Trading 1 day late gives `+1.066` @ `10 bp` / `+0.814` @ `19 bp` (`-23.6%` Max DD @ `10 bp`).
+- **Live oracle (PR #9 `09eee03`, merged):** v2 weight export contract + `scripts/live_carry_snapshot.py`: Hyperliquid 30d `$1M`/30-bar rule, strict JSON `null`s, `rule_version` paper log, honest cross-venue `research_metrics`. **Fails closed:** a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written. `trading-dashboard` PR #3 (`1f940fb`) is live on the Pi, still serving the pre-fix `12-26` v1 export (4 ineligible legs, mislabeled `1.698` Sharpe) pending review & sync.
+- **Next: forward paper test.** Nothing scores the paper log yet. Build one daily command (snapshot, score, Pi sync) that measures P&L from the Hyperliquid prices available when the book was logged, against pre-registered rules. Paper only.
+- **Phase 4 queue (after the forward test is running; 4B first):** **4A** (`4h` bucketing in `experiments/crypto_carry_v1/fetch_data.py` + GPU XGBoost ranker on RTX 5070 Ti), **4B** (`edgar_diff_v2` lexical-only `100–150` mid/small-caps), **4C** (`500+` stocks × Gemma-4 on `3990X` + `3090 Ti`). See `PROJECT_STATE.md` and `docs/WORKSTATION_HANDOFF.md`.
 - **`EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready`:** raises `RuntimeError` for `production_ready: false` (or unset/`null`) unless `allow_unvalidated=True` is explicitly passed for offline diagnostics.
 
 ---
