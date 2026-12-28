@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -16,6 +17,9 @@ import pandas as pd
 _DASHBOARD_SYMBOL_RE = re.compile(r"^[A-Z0-9.\-]{1,12}$")
 _VALID_MARKETS = frozenset({"stocks", "crypto"})
 REQUIRED_PANEL_COLS = ("timestamp", "symbol", "close", "fwd_return")
+# Optional panel column: best-known P&L return for coins whose `fwd_return` is missing. Used only
+# to score portfolios. Training targets and rank IC always use `fwd_return`.
+REALIZED_RETURN_COL = "realized_return"
 
 
 @dataclass(frozen=True)
@@ -158,11 +162,21 @@ def _simulate_equity_summary(
     }
 
 
+def _opt_float(val: Any, ndigits: int | None = None) -> float | None:
+    """Convert an optional numeric value to a finite float or None (never NaN/Inf)."""
+    if val is None:
+        return None
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"Non-finite float {val!r} is not valid JSON; pass None instead")
+    return round(f, ndigits) if ndigits is not None else f
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+        json.dump(payload, f, indent=2, allow_nan=False)
     os.replace(tmp_path, path)
     return path
 
@@ -186,21 +200,28 @@ def build_signal_export_v2(
     if market not in _VALID_MARKETS:
         raise ValueError(f"market must be one of {sorted(_VALID_MARKETS)}, got {market!r}")
 
-    net_sharpe = float(research_metrics.get("net_sharpe", 0.0))
+    raw_net = research_metrics.get("net_sharpe")
+    net_sharpe = _opt_float(raw_net)
+    eff_avg = _opt_float(avg_sharpe, 4) if avg_sharpe is not None else _opt_float(net_sharpe, 4)
+    eff_max = _opt_float(max_sharpe, 4) if max_sharpe is not None else _opt_float(net_sharpe, 4)
     normalized_signals: list[dict[str, Any]] = []
     for s in signals:
         action = int(s["action"])
         if action not in (-1, 0, 1):
             raise ValueError(f"Invalid signal action {action!r} for {clean_symbol}; expected -1, 0, or 1")
+        price_val = _opt_float(s["price"])
+        if price_val is None:
+            raise ValueError(f"Signal price cannot be None for {clean_symbol}")
+        tw_val = _opt_float(s.get("target_weight", 0.0), 6)
         normalized_signals.append(
             {
                 "date": int(s["date"]),
-                "price": float(s["price"]),
+                "price": price_val,
                 "action": action,
-                "target_weight": round(float(s.get("target_weight", 0.0)), 6),
-                "confidence": float(s["confidence"]),
-                "signal_score": float(s.get("signal_score", 0.0)),
-                "rank_pct": float(s["rank_pct"]) if s.get("rank_pct") is not None else None,
+                "target_weight": tw_val if tw_val is not None else 0.0,
+                "confidence": _opt_float(s.get("confidence")),
+                "signal_score": _opt_float(s.get("signal_score")),
+                "rank_pct": _opt_float(s.get("rank_pct")),
                 "reason": str(s.get("reason", "")),
             }
         )
@@ -214,8 +235,8 @@ def build_signal_export_v2(
         "ensemble_metrics": _simulate_equity_summary(normalized_signals),
         "leaderboard_aggregate": {
             "model_count": int(leaderboard_model_count if leaderboard_model_count is not None else model_count),
-            "avg_sharpe": round(float(avg_sharpe if avg_sharpe is not None else net_sharpe), 4),
-            "max_sharpe": round(float(max_sharpe if max_sharpe is not None else net_sharpe), 4),
+            "avg_sharpe": eff_avg,
+            "max_sharpe": eff_max,
         },
         "signals": normalized_signals,
         # Additive v2 keys for cross-experiment alignment and safety gating
@@ -249,6 +270,8 @@ def write_rankings_export(
     net_exposure: float | None = None,
     research_metrics: dict[str, Any] | None = None,
     filename: str | None = None,
+    rule_version: str | None = None,
+    eligibility_verified: bool | None = None,
 ) -> Path:
     """Atomically write compact cross-sectional rankings JSON for an experiment."""
     if market not in _VALID_MARKETS:
@@ -263,7 +286,7 @@ def write_rankings_export(
         if net_exposure is None
         else float(net_exposure)
     )
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": 2,
         "exp_id": exp_id,
         "market": market,
@@ -278,4 +301,8 @@ def write_rankings_export(
         "research_metrics": dict(research_metrics or {}),
         "rankings": rankings_rows,
     }
+    if rule_version is not None:
+        payload["rule_version"] = str(rule_version)
+    if eligibility_verified is not None:
+        payload["eligibility_verified"] = bool(eligibility_verified)
     return _atomic_write_json(Path(out_dir) / (filename or f"rankings_{exp_id}.json"), payload)

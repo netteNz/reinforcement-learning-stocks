@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from src.research.contract import (
+    REALIZED_RETURN_COL,
     REQUIRED_PANEL_COLS,
     ExperimentConfig,
     ExperimentSpec,
@@ -99,12 +100,13 @@ def evaluate_config(
         min_train_periods=min_train,
     )
 
+    pnl_col = REALIZED_RETURN_COL if REALIZED_RETURN_COL in dev_df.columns else "fwd_return"
     extra_cols = [
         c
-        for c in (config.inverse_vol_col, config.long_block_col, config.beta_col)
+        for c in (pnl_col, config.inverse_vol_col, config.long_block_col, config.beta_col)
         if c and c in dev_df.columns
     ]
-    keep_cols = ["timestamp", "symbol", "close", "fwd_return", *dict.fromkeys(extra_cols)]
+    keep_cols = list(dict.fromkeys(["timestamp", "symbol", "close", "fwd_return", *extra_cols]))
 
     oos_frames: list[pd.DataFrame] = []
     for train_idx, test_idx in splits:
@@ -144,16 +146,17 @@ def evaluate_config(
         )
         h_extra_cols = [
             c
-            for c in (config.inverse_vol_col, config.long_block_col, config.beta_col)
+            for c in (pnl_col, config.inverse_vol_col, config.long_block_col, config.beta_col)
             if c and c in holdout_df.columns
         ]
-        h_keep_cols = ["timestamp", "symbol", "close", "fwd_return", *dict.fromkeys(h_extra_cols)]
+        h_keep_cols = list(dict.fromkeys(["timestamp", "symbol", "close", "fwd_return", *h_extra_cols]))
         h_scored = holdout_df[h_keep_cols].copy()
         h_scored["score"] = preds_h.reindex(hold_X.index).to_numpy(dtype=np.float64)
         h_scored["is_holdout"] = True
         h_ic = cross_sectional_rank_ic(h_scored)
         h_ls = long_short_bucket_metrics(
             _subsample_rebalance_dates(h_scored, config.rebalance_step),
+            target_col=pnl_col,
             top_frac=config.top_frac,
             fee_bps=config.fee_bps,
             spread_bps=config.spread_bps,
@@ -179,6 +182,7 @@ def evaluate_config(
     ic = cross_sectional_rank_ic(cv_panel)
     ls = long_short_bucket_metrics(
         _subsample_rebalance_dates(cv_panel, config.rebalance_step),
+        target_col=pnl_col,
         top_frac=config.top_frac,
         fee_bps=config.fee_bps,
         spread_bps=config.spread_bps,
@@ -235,6 +239,8 @@ def evaluate_config(
         "skew": ls["skew"],
         "kurtosis": ls["kurtosis"],
         "n_periods": ls["n_periods"],
+        "n_missing_fwd_held": ls["n_missing_fwd_held"],
+        "missing_fwd_gross_weight": ls["missing_fwd_gross_weight"],
         "periods_per_year": ppy,
         "dsr_single_trial": dsr_single,
         **holdout_metrics,
@@ -330,8 +336,10 @@ def _export_panel_to_dashboard(
         )
     )
     rebal_panel = _subsample_rebalance_dates(export_panel, config.rebalance_step)
+    pnl_col = REALIZED_RETURN_COL if REALIZED_RETURN_COL in export_panel.columns else "fwd_return"
     _, weights_df = long_short_bucket_metrics(
         rebal_panel,
+        target_col=pnl_col,
         top_frac=config.top_frac,
         fee_bps=config.fee_bps,
         spread_bps=config.spread_bps,
@@ -394,8 +402,11 @@ def _export_panel_to_dashboard(
         sigs = []
         for rec in grp_sorted.itertuples(index=False):
             ts_unix = int(pd.Timestamp(rec.timestamp).timestamp())
-            rank_pct = float(rec.rank_pct) if np.isfinite(rec.rank_pct) else 0.5
-            score = float(rec.score) if np.isfinite(rec.score) else 0.0
+            has_rank = np.isfinite(rec.rank_pct)
+            has_score = np.isfinite(rec.score)
+            rank_pct = round(float(rec.rank_pct), 4) if has_rank else None
+            confidence = round(min(max(float(rec.rank_pct), 0.0), 1.0), 4) if has_rank else None
+            score = round(float(rec.score), 6) if has_score else None
             tw = float(rec.target_weight)
             hw = float(rec.btc_hedge_weight)
             action = 1 if tw > 1e-6 else (-1 if tw < -1e-6 else 0)
@@ -403,6 +414,8 @@ def _export_panel_to_dashboard(
                 reason = "holdout"
             elif config.beta_hedge_symbol and str(sym) == config.beta_hedge_symbol and abs(hw) > 1e-6:
                 reason = "beta_hedge_overlay"
+            elif action != 0 and not has_score:
+                reason = "tranche_rolloff_ineligible"
             else:
                 reason = "walk_forward_oos"
             sigs.append(
@@ -411,9 +424,9 @@ def _export_panel_to_dashboard(
                     "price": float(rec.close),
                     "action": action,
                     "target_weight": round(tw, 6),
-                    "confidence": round(min(max(rank_pct, 0.0), 1.0), 4),
-                    "signal_score": round(score, 6),
-                    "rank_pct": round(rank_pct, 4),
+                    "confidence": confidence,
+                    "signal_score": score,
+                    "rank_pct": rank_pct,
                     "reason": reason,
                 }
             )
@@ -450,8 +463,8 @@ def _export_panel_to_dashboard(
         latest_rows.append(
             {
                 "symbol": str(rec.symbol),
-                "score": round(float(rec.score), 6) if np.isfinite(rec.score) else 0.0,
-                "rank_pct": round(float(rec.rank_pct), 4) if np.isfinite(rec.rank_pct) else 0.5,
+                "score": round(float(rec.score), 6) if np.isfinite(rec.score) else None,
+                "rank_pct": round(float(rec.rank_pct), 4) if np.isfinite(rec.rank_pct) else None,
                 "close": round(float(rec.close), 6),
                 "target_weight": round(tw, 6),
                 "action": action,

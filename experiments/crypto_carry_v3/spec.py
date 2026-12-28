@@ -11,7 +11,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from experiments.crypto_carry_v1.spec import _build_synthetic_panel, compute_forward_total_return
+from experiments.crypto_carry_v1.spec import (
+    _build_synthetic_panel,
+    compute_forward_total_return,
+    compute_realized_return,
+)
 from experiments.crypto_carry_v2.spec import (
     LONG_BLOCK_COL,
     RAW_VOL_COL,
@@ -19,7 +23,7 @@ from experiments.crypto_carry_v2.spec import (
     CryptoCarryV2Spec,
     attach_causal_risk_columns,
 )
-from src.research.contract import ExperimentConfig
+from src.research.contract import REALIZED_RETURN_COL, ExperimentConfig
 
 HEDGE_SYMBOL = "BTC-USD"
 BETA_30_COL = "btc_beta_30d"
@@ -198,6 +202,7 @@ class CryptoCarryV3Spec:
         panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
         panel = panel.sort_values(["timestamp", "symbol"], kind="mergesort").reset_index(drop=True)
         panel["fwd_return"] = compute_forward_total_return(panel, horizon_days=1)
+        panel[REALIZED_RETURN_COL] = compute_realized_return(panel, horizon_days=1)
         panel = attach_causal_risk_columns(panel)
         panel = attach_causal_btc_betas(panel, windows=(30, 60), hedge_symbol=HEDGE_SYMBOL)
         return panel

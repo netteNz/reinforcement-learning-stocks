@@ -22,8 +22,9 @@ from experiments.crypto_carry_v1.spec import (
     _build_synthetic_panel,
     _rank_zscore_by_timestamp,
     compute_forward_total_return,
+    compute_realized_return,
 )
-from src.research.contract import ExperimentConfig
+from src.research.contract import REALIZED_RETURN_COL, ExperimentConfig
 
 V1_PANEL_PATH = Path(__file__).resolve().parents[1] / "crypto_carry_v1" / "artifacts" / "panel_1d.parquet"
 DISTRESS_RET_7D_THRESHOLD = -0.25
@@ -151,6 +152,7 @@ class CryptoCarryV2Spec:
         panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
         panel = panel.sort_values(["timestamp", "symbol"], kind="mergesort").reset_index(drop=True)
         panel["fwd_return"] = compute_forward_total_return(panel, horizon_days=1)
+        panel[REALIZED_RETURN_COL] = compute_realized_return(panel, horizon_days=1)
         panel = attach_causal_risk_columns(panel)
         return panel
 

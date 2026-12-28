@@ -16,12 +16,19 @@ Outputs (written atomically):
   - `data/dashboard_signals/<symbol>_signals.json` (v2 schema, `production_ready: false`)
   - `data/dashboard_signals/rankings_hyperliquid_carry_live.json`
   - `data/dashboard_signals/rankings_latest.json`
-  - `data/paper_logs/hyperliquid_carry_v1.jsonl` (idempotent upsert by `(as_of_utc, trial_name)`)
+  - `data/paper_logs/hyperliquid_carry_v1.jsonl` (idempotent upsert by `(as_of_utc, trial_name, rule_version)`)
+
+Eligibility:
+  - Hyperliquid 30-day rolling average `quote_volume >= $1,000,000` and `>= 30` prior bars
+    (reusing `experiments/hyperliquid_carry_v1/spec.py` constants).
+  - Live 24h `hl_day_ntl_vlm < $1M` is reported as a warning only — never gated on.
+  - Held 3-day tranche legs that lose eligibility mid-tranche remain until rolloff and are
+    labeled `tranche_rolloff: true` / `reason: "tranche_rolloff_ineligible"` with `null` score.
 
 Usage:
     python scripts/live_carry_snapshot.py
-    python scripts/live_carry_snapshot.py --trial b30_hedged_t3_vt15 --as-of 2026-12-26
-    python scripts/live_carry_snapshot.py --offline --panel-path path/to/panel.parquet
+    python scripts/live_carry_snapshot.py --trial b30_hedged_t3_vt15 --as-of 2026-12-26 --out-dir tmp/sig --paper-log tmp/paper.jsonl
+    python scripts/live_carry_snapshot.py --offline --panel-path path/to/panel.parquet --hl-candles-path path/to/hl.parquet
 """
 
 from __future__ import annotations
@@ -56,31 +63,46 @@ from experiments.crypto_carry_v1.fetch_data import (
     parse_kline_csv_bytes,
     parse_premium_csv_bytes,
 )
-from experiments.crypto_carry_v1.spec import compute_forward_total_return
+from experiments.crypto_carry_v1.spec import (
+    compute_forward_total_return,
+    compute_realized_return,
+)
 from experiments.crypto_carry_v2.spec import V1_PANEL_PATH, attach_causal_risk_columns
 from experiments.crypto_carry_v3.spec import (
     HEDGE_SYMBOL,
     CryptoCarryV3Spec,
     attach_causal_btc_betas,
 )
+from experiments.hyperliquid_carry_v1.cross_venue_check import OUT_PATH as CROSS_VENUE_CHECK_CSV
+from experiments.hyperliquid_carry_v1.fetch_data import (
+    INFO_URL as HL_INFO_URL,
+    hl_to_dashboard_symbol,
+    parse_hl_candles,
+)
+from experiments.hyperliquid_carry_v1.spec import (
+    HL_PANEL_PATH,
+    MIN_AVG_QUOTE_VOL_30D as MIN_HL_AVG_QUOTE_VOL_30D,
+    MIN_PRIOR_BARS as MIN_HL_PRIOR_BARS,
+)
 from src.research.contract import (
+    REALIZED_RETURN_COL,
     build_signal_export_v2,
     write_rankings_export,
     write_signal_export_v2,
 )
-from src.research.runner import _compute_realized_btc_beta
 from src.research.validation import long_short_bucket_metrics
 
 LIVE_EXP_ID = "hyperliquid_carry_live"
 VENUE_NAME = "hyperliquid"
 SIGNAL_ORACLE_NAME = "binance_vision_keyless"
 DEFAULT_TRIAL = "b30_hedged_t3_vt15"
+PAPER_RULE_VERSION = "hl_elig_30d_1m_v2"
+LEGACY_PAPER_RULE_VERSION = "v1"
 DEFAULT_OUT_DIR = ROOT_DIR / "data" / "dashboard_signals"
 DEFAULT_PAPER_LOG = ROOT_DIR / "data" / "paper_logs" / "hyperliquid_carry_v1.jsonl"
 DEFAULT_DELTA_CACHE = V1_PANEL_PATH.with_name("live_delta_1d.parquet")
-V3_LEADERBOARD_PATH = ROOT_DIR / "experiments" / "crypto_carry_v3" / "leaderboard.csv"
+DEFAULT_HL_CANDLE_CACHE = HL_PANEL_PATH.with_name("live_hl_candles_1d.parquet")
 BINANCE_VISION_BASE = "https://data.binance.vision/data/futures/um"
-HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 # Binance USD-M perp default interest rate per 8h funding interval (1 bp).
 _BINANCE_INTEREST_RATE_8H = 0.0001
@@ -442,7 +464,7 @@ def parse_hyperliquid_meta_and_ctxs(meta_and_ctxs: list[Any]) -> dict[str, dict[
         mark_px = float(ctx.get("markPx", 0.0) or 0.0)
         if mark_px <= 0.0:
             continue
-        dash_sym = f"{coin.upper()}-USD"
+        dash_sym = hl_to_dashboard_symbol(coin)
         active[dash_sym] = {
             "hl_coin": coin,
             "hl_mark_px": mark_px,
@@ -467,107 +489,244 @@ def fetch_hyperliquid_active_universe() -> dict[str, dict[str, Any]]:
     return parse_hyperliquid_meta_and_ctxs(payload)
 
 
-def _load_frozen_dev_metrics(
-    spec: CryptoCarryV3Spec,
-    cfg: Any,
-    trial_name: str,
-    panel: pd.DataFrame,
-    leaderboard_path: Path = V3_LEADERBOARD_PATH,
-) -> dict[str, Any]:
-    """Load frozen dev-only benchmark metrics without ever touching locked holdout rows."""
-    if leaderboard_path.exists():
-        lb = pd.read_csv(leaderboard_path)
-        for rec in lb.to_dict(orient="records"):
-            raw_params = rec.get("params_json", "{}")
-            try:
-                p_name = str(json.loads(str(raw_params)).get("name", ""))
-            except (ValueError, TypeError):
-                p_name = ""
-            if p_name == trial_name:
-                # Use pre-verified dev BTC beta from crypto_carry_v3 dev report when matching default trial.
-                btc_beta: float | None = -0.0064 if trial_name == "b30_hedged_t3_vt15" else None
-                return {
-                    "trial_name": trial_name,
-                    "venue": VENUE_NAME,
-                    "signal_oracle": SIGNAL_ORACLE_NAME,
-                    "mean_ic": round(float(rec["mean_ic"]), 6),
-                    "ic_ir": round(float(rec["ic_ir"]), 4),
-                    "gross_sharpe": round(float(rec["gross_sharpe"]), 4),
-                    "net_sharpe": round(float(rec["net_sharpe"]), 4),
-                    "max_drawdown": round(float(rec["max_drawdown"]), 4),
-                    "cum_return_net": round(float(rec["cum_return_net"]), 4),
-                    "avg_turnover": round(float(rec["avg_turnover"]), 4),
-                    "btc_beta": btc_beta,
-                    "dsr": round(float(rec.get("dsr_multi_trial", rec.get("dsr_single_trial", 0.0))), 4),
-                    "n_periods": int(rec["n_periods"]),
-                    "holdout_start": str(rec["holdout_start"]),
-                    "holdout_unlocked": False,
-                }
+_HL_CANDLE_COLS = ("timestamp", "symbol", "raw_symbol", "close", "volume", "quote_volume")
 
-    # Offline fallback: compute dev-only (< holdout_start) metrics on provided panel.
-    cutoff = pd.Timestamp(cfg.holdout_start, tz="UTC")
-    dev_panel = panel.loc[panel["timestamp"] < cutoff].copy().reset_index(drop=True)
-    if dev_panel.empty:
-        dev_panel = panel.copy().reset_index(drop=True)
-    dev_X = spec.compute_features(dev_panel, cfg)
-    dev_scores = spec.fit_predict(dev_X.iloc[:0], pd.Series(dtype=float), dev_X, cfg)
-    dev_scored = dev_panel.assign(score=dev_scores)
-    ls, w_df = long_short_bucket_metrics(
-        dev_scored,
-        top_frac=cfg.top_frac,
-        fee_bps=cfg.fee_bps,
-        spread_bps=cfg.spread_bps,
-        long_only=cfg.long_only,
-        periods_per_year=365.0,
-        vol_col=cfg.inverse_vol_col,
-        long_block_col=cfg.long_block_col,
-        tranche_days=cfg.tranche_days,
-        target_vol_ann=cfg.target_vol_ann,
-        beta_col=cfg.beta_col,
-        beta_hedge_symbol=cfg.beta_hedge_symbol,
-        beta_hedge_cap=cfg.beta_hedge_cap,
-        return_weights=True,
+
+def _normalize_hl_candles(df: pd.DataFrame, *, today_utc: pd.Timestamp) -> pd.DataFrame:
+    """Normalize Hyperliquid daily candles and drop unfinished UTC days (>= today_utc)."""
+    if df.empty:
+        return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+    out = df.copy()
+    out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True).dt.floor("D")
+    if "symbol" not in out.columns and "raw_symbol" in out.columns:
+        out["symbol"] = out["raw_symbol"].astype(str).map(hl_to_dashboard_symbol)
+    if "raw_symbol" not in out.columns:
+        out["raw_symbol"] = out["symbol"].astype(str).str.replace("-USD", "", regex=False)
+    for col in ("close", "volume", "quote_volume"):
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+    out = out.loc[out["timestamp"] < today_utc, list(_HL_CANDLE_COLS)]
+    out = out.dropna(subset=["timestamp", "symbol", "quote_volume"])
+    out = (
+        out.drop_duplicates(subset=["symbol", "timestamp"], keep="last")
+        .sort_values(["timestamp", "symbol"], kind="mergesort")
+        .reset_index(drop=True)
     )
-    beta_val = _compute_realized_btc_beta(w_df, dev_panel, benchmark_symbol=HEDGE_SYMBOL)
-    return {
+    return out
+
+
+def load_seed_hl_candles(
+    seed_path: Path = HL_PANEL_PATH,
+    cache_path: Path | None = None,
+    *,
+    now_utc: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Load cached Hyperliquid daily candles, always stripping unfinished UTC days."""
+    today_utc = (now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")).floor("D")
+    frames: list[pd.DataFrame] = []
+    for path in (seed_path, cache_path):
+        if path is not None and path.exists():
+            raw = pd.read_parquet(path)
+            frames.append(_normalize_hl_candles(raw, today_utc=today_utc))
+    if not frames:
+        return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+    combined = pd.concat(frames, ignore_index=True)
+    return _normalize_hl_candles(combined, today_utc=today_utc)
+
+
+def update_hl_candles_cache(
+    coins: list[str],
+    *,
+    seed_path: Path = HL_PANEL_PATH,
+    cache_path: Path = DEFAULT_HL_CANDLE_CACHE,
+    as_of: str | None = None,
+    now_utc: pd.Timestamp | None = None,
+    max_workers: int = 4,
+) -> pd.DataFrame:
+    """Incrementally update closed Hyperliquid 1d candles, refetching the last cached bar.
+
+    Always drops unfinished UTC bars (`timestamp >= today_utc`) both on load and after fetch so
+    partial intraday volume bars (like an in-progress UTC candle) never enter the 30d ADV.
+    """
+    today_utc = (now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")).floor("D")
+    target_end = today_utc
+    if as_of:
+        as_of_next = pd.Timestamp(as_of, tz="UTC").floor("D") + pd.Timedelta(days=1)
+        target_end = min(target_end, as_of_next)
+    end_ms = int(target_end.timestamp() * 1000) - 1
+
+    cached = load_seed_hl_candles(seed_path=seed_path, cache_path=cache_path, now_utc=today_utc)
+    last_by_sym = (
+        cached.groupby("symbol")["timestamp"].max().to_dict() if not cached.empty else {}
+    )
+    default_start_ms = int(pd.Timestamp("2023-01-01", tz="UTC").timestamp() * 1000)
+
+    def _fetch_one(raw_coin: str) -> pd.DataFrame:
+        sym = hl_to_dashboard_symbol(raw_coin)
+        last_ts = last_by_sym.get(sym)
+        # Always refetch from the last cached complete UTC bar inclusive to heal any stale partial bar.
+        start_ms = int(pd.Timestamp(last_ts).timestamp() * 1000) if last_ts is not None else default_start_ms
+        if start_ms > end_ms:
+            return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+        payload = {
+            "type": "candleSnapshot",
+            "req": {
+                "coin": raw_coin,
+                "interval": "1d",
+                "startTime": start_ms,
+                "endTime": end_ms,
+            },
+        }
+        for attempt in range(3):
+            try:
+                with httpx.Client(
+                    timeout=15.0,
+                    headers={"User-Agent": "rl-stocks-live-oracle/1.0"},
+                    follow_redirects=True,
+                ) as client:
+                    resp = client.post(HL_INFO_URL, json=payload)
+                    resp.raise_for_status()
+                    raw_candles = resp.json()
+                parsed = parse_hl_candles(raw_candles if isinstance(raw_candles, list) else [], raw_coin)
+                return _normalize_hl_candles(parsed, today_utc=today_utc)
+            except (httpx.HTTPError, ValueError):
+                if attempt == 2:
+                    return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+                time.sleep(0.4 * (2 ** attempt))
+        return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+
+    fetched_frames: list[pd.DataFrame] = []
+    if coins:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for df in pool.map(_fetch_one, coins):
+                if not df.empty:
+                    fetched_frames.append(df)
+
+    all_frames = [cached] + fetched_frames if not cached.empty else fetched_frames
+    if not all_frames:
+        return pd.DataFrame(columns=list(_HL_CANDLE_COLS))
+
+    combined = _normalize_hl_candles(pd.concat(all_frames, ignore_index=True), today_utc=today_utc)
+    if not combined.empty:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+        combined.to_parquet(tmp_path, index=False)
+        os.replace(tmp_path, cache_path)
+    return combined
+
+
+def compute_hl_eligibility(
+    hl_candles_df: pd.DataFrame,
+    *,
+    now_utc: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Compute strictly causal Hyperliquid 30d ADV >= $1M & >= 30 bars eligibility per coin-day."""
+    today_utc = (now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")).floor("D")
+    clean = _normalize_hl_candles(hl_candles_df, today_utc=today_utc)
+    cols = ["timestamp", "symbol", "hl_bar_num", "hl_qvol_30d", "hl_eligible"]
+    if clean.empty:
+        return pd.DataFrame(columns=cols)
+    ordered = clean.sort_values(["symbol", "timestamp"], kind="mergesort").reset_index(drop=True)
+    grp = ordered.groupby("symbol", sort=False)
+    ordered["hl_bar_num"] = grp.cumcount() + 1
+    ordered["hl_qvol_30d"] = grp["quote_volume"].transform(
+        lambda s: s.rolling(MIN_HL_PRIOR_BARS, min_periods=MIN_HL_PRIOR_BARS).mean()
+    )
+    ordered["hl_eligible"] = (
+        (ordered["hl_bar_num"] >= MIN_HL_PRIOR_BARS)
+        & (ordered["hl_qvol_30d"] >= MIN_HL_AVG_QUOTE_VOL_30D)
+    )
+    return ordered[cols]
+
+
+def _load_cross_venue_metrics(
+    trial_name: str,
+    cfg: Any,
+    *,
+    eligibility_verified: bool,
+    cross_venue_csv_path: Path = CROSS_VENUE_CHECK_CSV,
+) -> dict[str, Any]:
+    """Return honest cross-venue research_metrics (null unless trial matches verified benchmark).
+
+    Never stamps Binance-on-Binance `crypto_carry_v3` leaderboard values under a Hyperliquid label.
+    Only `b30_hedged_t3_vt15` receives the HL-eligible `cross_venue_check.csv` figures; every
+    other trial receives `null` (`None`) numeric metrics.
+    """
+    metrics: dict[str, Any] = {
         "trial_name": trial_name,
         "venue": VENUE_NAME,
         "signal_oracle": SIGNAL_ORACLE_NAME,
-        "mean_ic": 0.0,
-        "ic_ir": 0.0,
-        "gross_sharpe": round(float(ls["gross_sharpe"]), 4),
-        "net_sharpe": round(float(ls["net_sharpe"]), 4),
-        "max_drawdown": round(float(ls["max_drawdown"]), 4),
-        "cum_return_net": round(float(ls["cum_return_net"]), 4),
-        "avg_turnover": round(float(ls["avg_turnover"]), 4),
-        "btc_beta": round(float(beta_val), 4) if beta_val is not None else None,
-        "dsr": 0.0,
-        "n_periods": int(ls["n_periods"]),
-        "holdout_start": cfg.holdout_start,
+        "rule_version": PAPER_RULE_VERSION,
+        "eligibility_verified": bool(eligibility_verified),
+        "post_hoc": True,
+        "mean_ic": None,
+        "ic_ir": None,
+        "gross_sharpe": None,
+        "net_sharpe": None,
+        "net_sharpe_19bp": None,
+        "max_drawdown": None,
+        "cum_return_net": None,
+        "avg_turnover": None,
+        "btc_beta": None,
+        "dsr": None,
+        "n_periods": None,
+        "holdout_start": str(cfg.holdout_start),
         "holdout_unlocked": False,
     }
+    if trial_name != DEFAULT_TRIAL or not cross_venue_csv_path.exists():
+        return metrics
+
+    df = pd.read_csv(cross_venue_csv_path)
+    sub = df.loc[
+        (df["case"] == "same_coin_days")
+        & (df["signal"] == "binance")
+        & (df["variant"] == "carry_taker")
+    ]
+    row_10 = sub.loc[sub["cost"] == "10bp"]
+    row_19 = sub.loc[sub["cost"] == "19bp"]
+    if not row_10.empty:
+        r = row_10.iloc[0]
+        metrics["gross_sharpe"] = round(float(r["gross_sharpe"]), 4)
+        metrics["net_sharpe"] = round(float(r["net_sharpe"]), 4)
+        metrics["max_drawdown"] = round(float(r["max_drawdown"]), 4)
+        metrics["cum_return_net"] = round(float(r["cum_return_net"]), 4)
+        metrics["avg_turnover"] = round(float(r["avg_turnover"]), 4)
+        metrics["n_periods"] = int(r["n_periods"])
+    if not row_19.empty:
+        metrics["net_sharpe_19bp"] = round(float(row_19.iloc[0]["net_sharpe"]), 4)
+    return metrics
+
+
+def _paper_entry_key(obj: dict[str, Any]) -> tuple[str, str, str]:
+    rv = obj.get("rule_version")
+    norm_rv = str(rv).strip() if rv is not None and str(rv).strip() else LEGACY_PAPER_RULE_VERSION
+    return (str(obj.get("as_of_utc", "")), str(obj.get("trial_name", "")), norm_rv)
 
 
 def _upsert_paper_log(path: Path, entry: dict[str, Any]) -> None:
-    """Idempotently upsert one JSONL line keyed by `(as_of_utc, trial_name)`."""
+    """Idempotently upsert one JSONL line keyed by `(as_of_utc, trial_name, rule_version)`.
+
+    Entries without `rule_version` are treated as `v1` and preserved byte-for-byte intact.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    key = (str(entry.get("as_of_utc", "")), str(entry.get("trial_name", "")))
+    key = _paper_entry_key(entry)
     kept_lines: list[str] = []
     if path.exists():
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-                if (str(parsed.get("as_of_utc", "")), str(parsed.get("trial_name", ""))) == key:
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            for raw_line in f:
+                line = raw_line.rstrip("\r\n")
+                if not line.strip():
                     continue
-            except json.JSONDecodeError:
-                pass
-            kept_lines.append(line)
-    kept_lines.append(json.dumps(entry, sort_keys=True))
+                try:
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict) and _paper_entry_key(parsed) == key:
+                        continue
+                except json.JSONDecodeError:
+                    pass
+                kept_lines.append(line)
+    kept_lines.append(json.dumps(entry, sort_keys=True, allow_nan=False))
     tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text("\n".join(kept_lines) + "\n", encoding="utf-8")
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(kept_lines) + "\n")
     os.replace(tmp_path, path)
 
 
@@ -592,13 +751,16 @@ def generate_live_snapshot(
     *,
     panel_df: pd.DataFrame,
     hl_active: dict[str, dict[str, Any]],
+    hl_candles_df: pd.DataFrame | None = None,
+    allow_unverified_offline: bool = False,
     out_dir: Path = DEFAULT_OUT_DIR,
     paper_log_path: Path = DEFAULT_PAPER_LOG,
     trial_name: str = DEFAULT_TRIAL,
     export_bars: int = 365,
     as_of: str | None = None,
     clean_stale: bool = True,
-    leaderboard_path: Path = V3_LEADERBOARD_PATH,
+    cross_venue_csv_path: Path = CROSS_VENUE_CHECK_CSV,
+    now_utc: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
     """Compute causal Cross-Venue Oracle live book and write dashboard + paper-log outputs."""
     spec = CryptoCarryV3Spec()
@@ -607,11 +769,18 @@ def generate_live_snapshot(
         available = [str(c.params.get("name")) for c in spec.default_configs(smoke=False)]
         raise ValueError(f"Unknown trial {trial_name!r}; available: {available}")
 
+    if hl_candles_df is None and not allow_unverified_offline:
+        raise ValueError(
+            "Hyperliquid daily candles are required to verify 30d $1M / 30-bar eligibility. "
+            "Pass --hl-candles-path (or --allow-unverified-offline to explicitly bypass)."
+        )
+    eligibility_verified = hl_candles_df is not None
+
     panel = panel_df.copy()
     panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
-    if as_of:
-        cutoff = pd.Timestamp(as_of, tz="UTC").floor("D")
-        panel = panel.loc[panel["timestamp"] <= cutoff].copy()
+    as_of_cutoff = pd.Timestamp(as_of, tz="UTC").floor("D") if as_of else None
+    if as_of_cutoff is not None:
+        panel = panel.loc[panel["timestamp"] <= as_of_cutoff].copy()
     panel = (
         panel.drop_duplicates(subset=["symbol", "timestamp"], keep="last")
         .sort_values(["timestamp", "symbol"], kind="mergesort")
@@ -621,6 +790,7 @@ def generate_live_snapshot(
         raise ValueError("Input panel is empty after applying --as-of filter")
 
     panel["fwd_return"] = compute_forward_total_return(panel, horizon_days=1)
+    panel[REALIZED_RETURN_COL] = compute_realized_return(panel, horizon_days=1)
     panel = attach_causal_risk_columns(panel)
     panel = attach_causal_btc_betas(panel, windows=(30, 60), hedge_symbol=HEDGE_SYMBOL)
 
@@ -631,13 +801,33 @@ def generate_live_snapshot(
     # Restrict execution universe to active Hyperliquid perps (always retaining BTC-USD hedge).
     allowed_syms = set(hl_active.keys()) | {HEDGE_SYMBOL}
     hl_scored = scored_all.loc[scored_all["symbol"].isin(allowed_syms)].copy()
-    hl_scored = hl_scored.dropna(subset=["score"]).copy()
-    if hl_scored.empty:
-        raise ValueError("No eligible Binance-scored symbols overlap with active Hyperliquid universe")
+    if eligibility_verified and hl_candles_df is not None:
+        hl_c = hl_candles_df.copy()
+        hl_c["timestamp"] = pd.to_datetime(hl_c["timestamp"], utc=True).dt.floor("D")
+        if as_of_cutoff is not None:
+            hl_c = hl_c.loc[hl_c["timestamp"] <= as_of_cutoff]
+        elig_df = compute_hl_eligibility(hl_c, now_utc=now_utc)
+        hl_scored = hl_scored.merge(elig_df, on=["timestamp", "symbol"], how="left")
+        hl_scored["hl_bar_num"] = hl_scored["hl_bar_num"].fillna(0).astype(int)
+        hl_scored["hl_qvol_30d"] = pd.to_numeric(hl_scored["hl_qvol_30d"], errors="coerce")
+        hl_scored["hl_eligible"] = hl_scored["hl_eligible"].eq(True)
+    else:
+        hl_scored["hl_bar_num"] = 0
+        hl_scored["hl_qvol_30d"] = np.nan
+        hl_scored["hl_eligible"] = True
 
-    latest_ts = hl_scored["timestamp"].max()
+    # Mask ineligible coin-days to NaN score WITHOUT dropping rows, so held 3-day tranche legs
+    # retain their decaying weights, real returns, and beta until rolloff (matching PR #11).
+    hl_scored["score"] = hl_scored["score"].where(hl_scored["hl_eligible"])
+
+    if hl_scored["score"].notna().sum() == 0:
+        raise ValueError("No eligible Binance-scored symbols overlap with Hyperliquid 30d $1M / 30-bar universe")
+
+    latest_ts = hl_scored.loc[hl_scored["score"].notna(), "timestamp"].max()
+    hl_scored = hl_scored.loc[hl_scored["timestamp"] <= latest_ts].copy()
     _, weights_df = long_short_bucket_metrics(
         hl_scored,
+        target_col=REALIZED_RETURN_COL,
         top_frac=cfg.top_frac,
         fee_bps=cfg.fee_bps,
         spread_bps=cfg.spread_bps,
@@ -654,7 +844,7 @@ def generate_live_snapshot(
         include_live_bar=True,
     )
 
-    hl_scored["rank_pct"] = hl_scored.groupby("timestamp")["score"].rank(pct=True)
+    hl_scored["rank_pct"] = hl_scored.groupby("timestamp")["score"].rank(pct=True, na_option="keep")
     w_merge = weights_df[["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale"]].copy()
     w_merge["timestamp"] = pd.to_datetime(w_merge["timestamp"], utc=True)
     hl_scored = hl_scored.merge(w_merge, on=["timestamp", "symbol"], how="left")
@@ -662,17 +852,34 @@ def generate_live_snapshot(
     hl_scored["btc_hedge_weight"] = hl_scored["btc_hedge_weight"].fillna(0.0).astype(float)
     hl_scored["vol_scale"] = hl_scored["vol_scale"].fillna(1.0).astype(float)
 
-    research_metrics = _load_frozen_dev_metrics(
-        spec, cfg, trial_name, panel, leaderboard_path=leaderboard_path
+    # Acceptance invariant: no newly selected (scored) leg may fail the 30d HL rule.
+    if eligibility_verified:
+        bad_scored = hl_scored.loc[hl_scored["score"].notna() & (~hl_scored["hl_eligible"])]
+        if not bad_scored.empty:
+            raise AssertionError(f"Ineligible Hyperliquid rows remained scored: {len(bad_scored)}")
+
+    research_metrics = _load_cross_venue_metrics(
+        trial_name,
+        cfg,
+        eligibility_verified=eligibility_verified,
+        cross_venue_csv_path=cross_venue_csv_path,
     )
 
-    active_exported_syms = set(hl_scored["symbol"].astype(str).unique())
+    latest_all = hl_scored.loc[hl_scored["timestamp"] == latest_ts].copy()
+    latest_df = latest_all.loc[
+        latest_all["score"].notna() | (latest_all["target_weight"].abs() > 1e-6)
+    ].sort_values(["target_weight", "score"], ascending=[False, False], na_position="last")
+
+    active_exported_syms = set(latest_df["symbol"].astype(str).unique())
     removed_files = _clean_stale_exports(out_dir, active_exported_syms) if clean_stale else []
 
-    # Export trailing `export_bars` daily bars per symbol (latest bar at `latest_ts`).
+    # Export trailing `export_bars` daily bars per active/eligible/rolloff symbol.
     unique_ts = np.sort(hl_scored["timestamp"].unique())
     min_export_ts = unique_ts[-export_bars] if len(unique_ts) > export_bars else unique_ts[0]
-    export_slice = hl_scored.loc[hl_scored["timestamp"] >= min_export_ts]
+    export_slice = hl_scored.loc[
+        (hl_scored["timestamp"] >= min_export_ts)
+        & (hl_scored["symbol"].isin(active_exported_syms))
+    ]
 
     for sym, grp in export_slice.groupby("symbol", sort=True):
         grp_sorted = grp.sort_values("timestamp")
@@ -681,9 +888,15 @@ def generate_live_snapshot(
             tw = float(rec.target_weight)
             hw = float(rec.btc_hedge_weight)
             action = 1 if tw > 1e-6 else (-1 if tw < -1e-6 else 0)
-            rank_pct = float(rec.rank_pct) if np.isfinite(rec.rank_pct) else 0.5
-            if str(sym) == HEDGE_SYMBOL and abs(hw) > 1e-6:
+            is_scored = bool(np.isfinite(rec.score))
+            has_rank = bool(np.isfinite(rec.rank_pct))
+            score_val = round(float(rec.score), 6) if is_scored else None
+            rank_val = round(float(rec.rank_pct), 4) if has_rank else None
+            conf_val = round(min(max(float(rec.rank_pct), 0.0), 1.0), 4) if has_rank else None
+            if str(sym) == HEDGE_SYMBOL and abs(hw) > 1e-6 and abs(tw - hw) < 1e-5:
                 reason = "beta_hedge_overlay"
+            elif action != 0 and not bool(rec.hl_eligible):
+                reason = "tranche_rolloff_ineligible"
             else:
                 reason = "live_cross_venue_oracle"
             sigs.append(
@@ -692,9 +905,9 @@ def generate_live_snapshot(
                     "price": float(rec.close),
                     "action": action,
                     "target_weight": round(tw, 6),
-                    "confidence": round(min(max(rank_pct, 0.0), 1.0), 4),
-                    "signal_score": round(float(rec.score), 6),
-                    "rank_pct": round(rank_pct, 4),
+                    "confidence": conf_val,
+                    "signal_score": score_val,
+                    "rank_pct": rank_val,
                     "reason": reason,
                 }
             )
@@ -709,11 +922,9 @@ def generate_live_snapshot(
         )
         write_signal_export_v2(payload, out_dir)
 
-    latest_df = hl_scored.loc[hl_scored["timestamp"] == latest_ts].sort_values(
-        ["target_weight", "score"], ascending=[False, False]
-    )
-    latest_hedge_w = float(latest_df["btc_hedge_weight"].iloc[0]) if not latest_df.empty else 0.0
-    latest_vol_scale = float(latest_df["vol_scale"].iloc[0]) if not latest_df.empty else 1.0
+    w_latest = weights_df.loc[pd.to_datetime(weights_df["timestamp"], utc=True) == latest_ts]
+    latest_hedge_w = float(w_latest["btc_hedge_weight"].iloc[0]) if not w_latest.empty else 0.0
+    latest_vol_scale = float(w_latest["vol_scale"].iloc[0]) if not w_latest.empty else 1.0
     as_of_utc = pd.Timestamp(latest_ts).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     rankings_rows: list[dict[str, Any]] = []
@@ -723,6 +934,9 @@ def generate_live_snapshot(
         tw = float(rec.target_weight)
         hw = float(rec.btc_hedge_weight)
         action = 1 if tw > 1e-6 else (-1 if tw < -1e-6 else 0)
+        is_scored = bool(np.isfinite(rec.score))
+        has_rank = bool(np.isfinite(rec.rank_pct))
+        is_elig = bool(rec.hl_eligible)
         if sym == HEDGE_SYMBOL and abs(hw) > 1e-6 and abs(tw - hw) < 1e-5:
             side = "HEDGE"
         elif action > 0:
@@ -732,18 +946,26 @@ def generate_live_snapshot(
         else:
             side = "FLAT"
 
+        is_rolloff = bool(action != 0 and not is_elig and side != "HEDGE")
         meta = hl_active.get(sym, {})
+        day_vlm_raw = meta.get("hl_day_ntl_vlm")
+        day_vlm = round(float(day_vlm_raw), 2) if day_vlm_raw is not None and np.isfinite(float(day_vlm_raw)) else None
+        qvol_30d = round(float(rec.hl_qvol_30d), 2) if np.isfinite(rec.hl_qvol_30d) else None
         row = {
             "symbol": sym,
             "side": side,
             "action": action,
             "target_weight": round(tw, 6),
-            "score": round(float(rec.score), 6),
-            "rank_pct": round(float(rec.rank_pct), 4),
+            "score": round(float(rec.score), 6) if is_scored else None,
+            "rank_pct": round(float(rec.rank_pct), 4) if has_rank else None,
             "close": round(float(rec.close), 6),
+            "hl_eligible": is_elig,
+            "tranche_rolloff": is_rolloff,
+            "hl_qvol_30d": qvol_30d,
             "hl_mark_px": round(float(meta["hl_mark_px"]), 6) if "hl_mark_px" in meta else None,
             "hl_funding_1h": round(float(meta["hl_funding_1h"]), 8) if "hl_funding_1h" in meta else None,
-            "hl_day_ntl_vlm": round(float(meta["hl_day_ntl_vlm"]), 2) if "hl_day_ntl_vlm" in meta else None,
+            "hl_day_ntl_vlm": day_vlm,
+            "low_24h_vol_warning": bool(day_vlm is not None and day_vlm < MIN_HL_AVG_QUOTE_VOL_30D),
         }
         rankings_rows.append(row)
         if action != 0:
@@ -755,8 +977,12 @@ def generate_live_snapshot(
                     "score": row["score"],
                     "rank_pct": row["rank_pct"],
                     "bn_close": row["close"],
+                    "hl_eligible": is_elig,
+                    "tranche_rolloff": is_rolloff,
+                    "hl_qvol_30d": qvol_30d,
                     "hl_mark_px": row["hl_mark_px"],
                     "hl_funding_1h": row["hl_funding_1h"],
+                    "low_24h_vol_warning": row["low_24h_vol_warning"],
                 }
             )
 
@@ -779,6 +1005,8 @@ def generate_live_snapshot(
             net_exposure=net_exp,
             research_metrics=research_metrics,
             filename=target_name,
+            rule_version=PAPER_RULE_VERSION,
+            eligibility_verified=eligibility_verified,
         )
 
     paper_entry = {
@@ -786,6 +1014,8 @@ def generate_live_snapshot(
         "as_of_utc": as_of_utc,
         "exp_id": LIVE_EXP_ID,
         "trial_name": trial_name,
+        "rule_version": PAPER_RULE_VERSION,
+        "eligibility_verified": eligibility_verified,
         "venue": VENUE_NAME,
         "signal_oracle": SIGNAL_ORACLE_NAME,
         "vol_scale": round(latest_vol_scale, 6),
@@ -793,6 +1023,7 @@ def generate_live_snapshot(
         "gross_leverage": round(gross_lev, 6),
         "net_exposure": round(net_exp, 6),
         "n_tradable_coins": len(rankings_rows),
+        "n_tranche_rolloffs": sum(1 for r in rankings_rows if r["tranche_rolloff"]),
         "positions": positions_log,
     }
     _upsert_paper_log(paper_log_path, paper_entry)
@@ -800,7 +1031,10 @@ def generate_live_snapshot(
     return {
         "as_of_utc": as_of_utc,
         "trial_name": trial_name,
+        "rule_version": PAPER_RULE_VERSION,
+        "eligibility_verified": eligibility_verified,
         "n_tradable_coins": len(rankings_rows),
+        "n_tranche_rolloffs": paper_entry["n_tranche_rolloffs"],
         "n_exported_symbols": len(active_exported_syms),
         "removed_stale_files": removed_files,
         "vol_scale": latest_vol_scale,
@@ -813,11 +1047,12 @@ def generate_live_snapshot(
 
 
 def _print_summary(summary: dict[str, Any]) -> None:
+    elig_tag = "verified" if summary.get("eligibility_verified") else "UNVERIFIED"
     print(
-        f"\n=== Hyperliquid Live Carry Book ({summary['trial_name']}) ===\n"
-        f"As-Of UTC:      {summary['as_of_utc']}\n"
-        f"Tradable Coins: {summary['n_tradable_coins']} | Exported Files: {summary['n_exported_symbols']} | "
-        f"Stale Removed: {len(summary['removed_stale_files'])}\n"
+        f"\n=== Hyperliquid Live Carry Book ({summary['trial_name']}, {summary.get('rule_version', '')}) ===\n"
+        f"As-Of UTC:      {summary['as_of_utc']} | Eligibility: {elig_tag}\n"
+        f"Tradable Coins: {summary['n_tradable_coins']} (rolloffs={summary.get('n_tranche_rolloffs', 0)}) | "
+        f"Exported Files: {summary['n_exported_symbols']} | Stale Removed: {len(summary['removed_stale_files'])}\n"
         f"Vol Scale:      {summary['vol_scale']:.3f}x | BTC Hedge: {summary['btc_hedge_weight']:+.4f} | "
         f"Gross Lev: {summary['gross_leverage']:.3f} | Net Exp: {summary['net_exposure']:+.4f}\n"
         f"Paper Log:      {summary['paper_log_path']}"
@@ -827,15 +1062,18 @@ def _print_summary(summary: dict[str, Any]) -> None:
     hedges = [r for r in active_rows if r["side"] == "HEDGE"]
     shorts = sorted([r for r in active_rows if r["side"] == "SHORT"], key=lambda r: r["target_weight"])
 
-    print(f"\n{'Side':<6} {'Symbol':<10} {'Weight':>9} {'Score':>9} {'BN Close':>11} {'HL Mark':>11} {'HL f(1h)':>11}")
-    print("-" * 74)
+    print(f"\n{'Side':<6} {'Symbol':<10} {'Weight':>9} {'Score':>9} {'HL 30d($M)':>10} {'HL 24h($M)':>10} {'Flags'}")
+    print("-" * 78)
     for r in longs + hedges + shorts:
-        hl_px = f"{r['hl_mark_px']:.4f}" if r["hl_mark_px"] is not None else "n/a"
-        hl_f = f"{r['hl_funding_1h']*1e4:+.2f}bp" if r["hl_funding_1h"] is not None else "n/a"
-        print(
-            f"{r['side']:<6} {r['symbol']:<10} {r['target_weight']:+9.4f} {r['score']:+9.4f} "
-            f"{r['close']:>11.4f} {hl_px:>11} {hl_f:>11}"
-        )
+        sc = f"{r['score']:+9.4f}" if r["score"] is not None else f"{'null':>9}"
+        adv30 = f"{r['hl_qvol_30d']/1e6:10.2f}" if r.get("hl_qvol_30d") is not None else f"{'n/a':>10}"
+        v24 = f"{r['hl_day_ntl_vlm']/1e6:10.2f}" if r.get("hl_day_ntl_vlm") is not None else f"{'n/a':>10}"
+        flags = []
+        if r.get("tranche_rolloff"):
+            flags.append("[ROLLOFF]")
+        if r.get("low_24h_vol_warning"):
+            flags.append("[WARN:24h<$1M]")
+        print(f"{r['side']:<6} {r['symbol']:<10} {r['target_weight']:+9.4f} {sc} {adv30} {v24} {' '.join(flags)}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -846,9 +1084,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--paper-log", type=Path, default=DEFAULT_PAPER_LOG, help="JSONL forward paper-log path.")
     parser.add_argument("--panel-path", type=Path, default=V1_PANEL_PATH, help="Base Binance 1d panel Parquet path.")
     parser.add_argument("--delta-cache", type=Path, default=DEFAULT_DELTA_CACHE, help="Incremental delta Parquet path.")
+    parser.add_argument("--hl-candles-path", type=Path, default=None, help="Optional Hyperliquid daily candles Parquet path (for --offline).")
+    parser.add_argument("--hl-candle-cache", type=Path, default=DEFAULT_HL_CANDLE_CACHE, help="Incremental Hyperliquid 1d candle cache path.")
+    parser.add_argument("--allow-unverified-offline", action="store_true", help="Allow --offline run without HL daily candles (marks eligibility_verified=false).")
     parser.add_argument("--export-bars", type=int, default=365, help="Trailing daily bars written per symbol.")
     parser.add_argument("--no-clean-stale", action="store_true", help="Keep stale *-usd_signals.json files.")
-    parser.add_argument("--offline", action="store_true", help="Skip all HTTP calls; use local panel & optional --hl-meta-path.")
+    parser.add_argument("--offline", action="store_true", help="Skip all HTTP calls; use local panel & optional --hl-meta-path / --hl-candles-path.")
     parser.add_argument("--hl-meta-path", type=Path, default=None, help="Optional JSON file with Hyperliquid metaAndAssetCtxs payload.")
     return parser
 
@@ -862,13 +1103,23 @@ def main() -> None:
     base_panel = pd.read_parquet(args.panel_path)
     base_panel["timestamp"] = pd.to_datetime(base_panel["timestamp"], utc=True)
 
+    hl_candles_df: pd.DataFrame | None = None
     if args.offline:
         panel = base_panel
+        if args.delta_cache.exists():
+            delta_df = pd.read_parquet(args.delta_cache)
+            if not delta_df.empty:
+                delta_df["timestamp"] = pd.to_datetime(delta_df["timestamp"], utc=True)
+                panel = pd.concat([base_panel, delta_df], ignore_index=True)
         if args.hl_meta_path is not None:
             raw_meta = json.loads(args.hl_meta_path.read_text(encoding="utf-8"))
             hl_active = parse_hyperliquid_meta_and_ctxs(raw_meta)
         else:
-            hl_active = {str(s): {"hl_coin": str(s).replace("-USD", "")} for s in base_panel["symbol"].unique()}
+            hl_active = {str(s): {"hl_coin": str(s).replace("-USD", "")} for s in panel["symbol"].unique()}
+        if args.hl_candles_path is not None:
+            hl_candles_df = load_seed_hl_candles(seed_path=args.hl_candles_path, cache_path=None)
+        elif args.hl_candle_cache.exists() or HL_PANEL_PATH.exists():
+            hl_candles_df = load_seed_hl_candles(seed_path=HL_PANEL_PATH, cache_path=args.hl_candle_cache)
     else:
         delta_df = update_binance_delta_cache(
             base_panel,
@@ -881,10 +1132,22 @@ def main() -> None:
             else base_panel
         )
         hl_active = fetch_hyperliquid_active_universe()
+        base_syms = set(panel["symbol"].astype(str).unique())
+        overlap_coins = sorted(
+            {meta["hl_coin"] for sym, meta in hl_active.items() if sym in base_syms or sym == HEDGE_SYMBOL}
+        )
+        hl_candles_df = update_hl_candles_cache(
+            overlap_coins,
+            seed_path=HL_PANEL_PATH,
+            cache_path=args.hl_candle_cache,
+            as_of=args.as_of,
+        )
 
     summary = generate_live_snapshot(
         panel_df=panel,
         hl_active=hl_active,
+        hl_candles_df=hl_candles_df,
+        allow_unverified_offline=args.allow_unverified_offline,
         out_dir=args.out_dir,
         paper_log_path=args.paper_log,
         trial_name=args.trial,
