@@ -32,7 +32,7 @@ python -m pip install -r requirements.txt -r requirements-research.txt
 | `hyperliquid_carry_v1` | **Merged** (`PR #8` `d6c34c7`) | HL-native pre-registered signal **FAIL** (`-0.488` Net SR). Post-hoc Cross-Venue Oracle (`data.binance.vision` → Hyperliquid) corrected from un-gated `+2.144` to **`+1.318` Net SR @ `10 bp` RT** (`+1.063` @ `19 bp` RT, `-14.4%` Max DD, `886` dev days) after HL `$1M` 30d ADV / 30-bar rule — below `1.5` gate; paper-tracking only (`production_ready: false`). **Delay caveat:** these figures trade at the UTC close, but Binance Vision published each of the last 5 days' files 8-11h later. Trading 1 day late gives `+1.066` @ `10 bp` / `+0.814` @ `19 bp` (`-23.6%` Max DD @ `10 bp`). |
 | Live Carry Oracle & Export | **Merged** (`PR #9` `09eee03`) | v2 weight export contract + `scripts/live_carry_snapshot.py`: Hyperliquid 30d `$1M`/30-bar rule, strict JSON `null`s, `rule_version` paper log, honest cross-venue `research_metrics`. **Fails closed:** a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written. |
 | TradeView Carry Book UI | **Merged & Live on Pi** (`trading-dashboard` `PR #3`) | `GET /api/rankings`, `RESEARCH ONLY` Carry Book, 3-state `1D` markers, `text-muted` contrast, single-row toolbar. Pi currently holds pre-fix `12-26` v1 export (`4` ineligible 30d legs, mislabeled `1.698` Sharpe) pending review & sync. |
-| Forward Paper Test | **Next** | Nothing scores the paper log yet. Build one daily command (snapshot, score, Pi sync) that measures P&L from the Hyperliquid prices available when the book was logged, against pre-registered rules. Paper only. |
+| Forward Paper Test | **Running (manual)** | `python scripts/run_daily_carry.py` logs the book, scores it at the Hyperliquid prices available when it was logged, and syncs it to the Pi if `CARRY_SYNC_TARGET` is set. Run it by hand each day after about 12:30 UTC. Rules are frozen in `experiments/hyperliquid_carry_v1/FORWARD_TEST.md`. Paper only. |
 | Phase 4 Scale-Out | **Queued** | **4A:** `4h` carry bucketing + GPU XGBoost ranker (`RTX 5070 Ti`); **4B:** `edgar_diff_v2` lexical-only (`100–150` mid/small-caps); **4C:** `500+` stocks × Gemma-4 (`3990X` + `3090 Ti`). |
 
 ## Key Features
@@ -54,8 +54,8 @@ python scripts/run_experiment.py --exp crypto_carry_v2 --view-only
 # Export winning signals to TradeView v2 JSON (explicit trial override)
 python scripts/run_experiment.py --exp crypto_carry_v3 --export-trial b30_hedged_t3_vt15 --export-dashboard data/dashboard_signals
 
-# Refresh live Cross-Venue Oracle Carry Book & append idempotent paper log
-python scripts/live_carry_snapshot.py
+# Daily carry run: log the book, score the forward paper test, sync the dashboard (if configured)
+python scripts/run_daily_carry.py
 
 # Run test suite
 pytest tests/ -q

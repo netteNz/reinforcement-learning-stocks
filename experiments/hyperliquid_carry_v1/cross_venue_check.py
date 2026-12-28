@@ -64,6 +64,19 @@ def same_coin_days(hl_panel: pd.DataFrame, hl: pd.DataFrame, bn: pd.DataFrame) -
     return merged
 
 
+def delay_returns(panel: pd.DataFrame, days: int) -> pd.DataFrame:
+    """Book each date's weights against the return `days` rows later (trading that many days late).
+
+    Only the realized return moves; a row whose later bar is not exactly `days` calendar days on
+    gets NaN. Vol targeting is computed from portfolio returns, so it uses the shifted ones too.
+    """
+    out = panel.sort_values(["symbol", "timestamp"], kind="mergesort").reset_index(drop=True)
+    by_symbol = out.groupby("symbol", sort=False)
+    contiguous = (by_symbol["timestamp"].shift(-days) - out["timestamp"]) == pd.Timedelta(days=days)
+    out[REALIZED_RETURN_COL] = by_symbol[REALIZED_RETURN_COL].shift(-days).where(contiguous)
+    return out
+
+
 def score(label: dict[str, str], panel: pd.DataFrame, target_col: str) -> dict[str, Any]:
     fee, spread = COSTS[label["cost"]]
     m = long_short_bucket_metrics(
@@ -98,6 +111,16 @@ def main() -> None:
                         {"case": "same_coin_days", "signal": venue, "variant": v, "cost": cost},
                         matched.assign(score=matched[f"{v}_{tag}"]), REALIZED_RETURN_COL,
                     ))
+
+    # Binance Vision publishes hours after the close, so also price the signal 1 and 2 days late.
+    signal = matched.assign(score=matched["carry_taker_bn"])
+    for days in (1, 2):
+        delayed = delay_returns(signal, days)
+        for cost in COSTS:
+            jobs.append((
+                {"case": f"same_coin_days_delay_{days}d", "signal": "binance", "variant": "carry_taker", "cost": cost},
+                delayed, REALIZED_RETURN_COL,
+            ))
 
     with ProcessPoolExecutor(max_workers=workers) as pool:
         result = pd.DataFrame(pool.map(score, *zip(*jobs)))
