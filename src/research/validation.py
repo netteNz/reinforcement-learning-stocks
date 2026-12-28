@@ -161,6 +161,9 @@ def long_short_bucket_metrics(
     tranche_days: int = 1,
     target_vol_ann: float | None = None,
     vol_target_window: int = 20,
+    beta_col: str | None = None,
+    beta_hedge_symbol: str | None = None,
+    beta_hedge_cap: float = 0.75,
 ) -> dict[str, float]:
     """Compute gross/net Sharpe, turnover, drawdown, and higher moments for bucket portfolios.
 
@@ -169,12 +172,15 @@ def long_short_bucket_metrics(
       - `long_block_col`: boolean flag excluding distressed symbols from the long bucket only
       - `tranche_days`: overlapping H-day tranche weight averaging (eliminates rebalance-phase luck)
       - `target_vol_ann`: strictly lagged trailing-window portfolio vol-targeting (capped at 1.0x)
+      - `beta_col` + `beta_hedge_symbol`: causal ex-ante beta hedge overlay (capped at +/-beta_hedge_cap)
 
     Uses full L1 one-way traded notional sum(|w_t - w_{t-1}|) * (fee_bps + spread_bps) / 1e4
     so entry/exit/rebalance costs are modeled conservatively without look-ahead.
     """
     if tranche_days < 1:
         raise ValueError(f"tranche_days must be >= 1, got {tranche_days}")
+    if beta_hedge_cap < 0.0:
+        raise ValueError(f"beta_hedge_cap must be >= 0, got {beta_hedge_cap}")
     cost_rate = (fee_bps + spread_bps) / 10_000.0
     prev_weights: dict[str, float] = {}
     prev_ts: pd.Timestamp | None = None
@@ -186,11 +192,18 @@ def long_short_bucket_metrics(
 
     use_vol = vol_col is not None and vol_col in scored_panel.columns
     use_block = long_block_col is not None and long_block_col in scored_panel.columns
+    use_beta = (
+        beta_col is not None
+        and beta_hedge_symbol is not None
+        and beta_col in scored_panel.columns
+    )
     req_cols = ["symbol", score_col, target_col]
     if use_vol:
         req_cols.append(vol_col)  # type: ignore[arg-type]
     if use_block:
         req_cols.append(long_block_col)  # type: ignore[arg-type]
+    if use_beta:
+        req_cols.append(beta_col)  # type: ignore[arg-type]
 
     target_daily_vol = (
         target_vol_ann / math.sqrt(periods_per_year)
@@ -245,6 +258,16 @@ def long_short_bucket_metrics(
             }
         else:
             tranche_weights = raw_weights
+
+        # Apply strictly causal ex-ante beta hedge BEFORE vol-targeting, turnover, and P&L.
+        if use_beta and beta_hedge_symbol is not None:
+            valid_syms = set(valid["symbol"].astype(str))
+            if beta_hedge_symbol in valid_syms:
+                beta_map = dict(zip(valid["symbol"].astype(str), valid[beta_col].astype(float)))  # type: ignore[arg-type]
+                port_beta = sum(w * beta_map.get(s, 0.0) for s, w in tranche_weights.items())
+                hedge_w = -float(np.clip(port_beta, -beta_hedge_cap, beta_hedge_cap))
+                tranche_weights = dict(tranche_weights)
+                tranche_weights[beta_hedge_symbol] = tranche_weights.get(beta_hedge_symbol, 0.0) + hedge_w
 
         # Strictly lagged portfolio vol-target (uses ONLY unscaled returns from <= t-1).
         if target_daily_vol is not None and len(unscaled_rets) >= vol_target_window:
