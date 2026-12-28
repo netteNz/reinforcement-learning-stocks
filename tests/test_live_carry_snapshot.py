@@ -13,6 +13,7 @@ from experiments.crypto_carry_v1.spec import _build_synthetic_panel
 from scripts.live_carry_snapshot import (
     LIVE_EXP_ID,
     PAPER_RULE_VERSION,
+    _append_paper_log,
     _load_cross_venue_metrics,
     compute_hl_eligibility,
     generate_live_snapshot,
@@ -146,12 +147,14 @@ def test_generate_live_snapshot_offline_end_to_end(tmp_path: Path) -> None:
     assert rankings["research_metrics"]["dsr"] is None
     assert rankings["research_metrics"]["btc_beta"] is None
 
-    # Paper log upsert must be idempotent when re-run on the same (as_of_utc, trial_name, rule_version).
+    # A rerun on the same (as_of_utc, trial_name, rule_version) must leave the log untouched.
     assert paper_log.exists()
+    assert summary["paper_logged"] is True
+    first_bytes = paper_log.read_bytes()
     lines_first = [ln for ln in paper_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert len(lines_first) == 1
 
-    generate_live_snapshot(
+    rerun = generate_live_snapshot(
         panel_df=panel,
         hl_active=hl_active,
         hl_candles_df=hl_candles,
@@ -160,9 +163,10 @@ def test_generate_live_snapshot_offline_end_to_end(tmp_path: Path) -> None:
         export_bars=30,
         clean_stale=True,
         now_utc=pd.Timestamp("2025-12-31T12:00:00Z"),
+        prices_at_utc="2025-12-31T12:00:00Z",
     )
-    lines_second = [ln for ln in paper_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    assert len(lines_second) == 1
+    assert rerun["paper_logged"] is False
+    assert paper_log.read_bytes() == first_bytes
     assert summary["n_tradable_coins"] == len(hl_active)
 
     btc_sig = json.loads((out_dir / "btc-usd_signals.json").read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
@@ -345,7 +349,8 @@ def test_paper_log_preserves_legacy_v1_entry_byte_identical(tmp_path: Path) -> N
     assert v2_obj["rule_version"] == PAPER_RULE_VERSION
     assert v2_obj["as_of_utc"] == as_of_utc
 
-    # Re-running v2 for the same date updates only line 1 and keeps line 0 byte-identical.
+    # Re-running v2 for the same date leaves the whole file byte-identical.
+    bytes_after_first = paper_log.read_bytes()
     generate_live_snapshot(
         panel_df=panel,
         hl_active=hl_active,
@@ -355,9 +360,56 @@ def test_paper_log_preserves_legacy_v1_entry_byte_identical(tmp_path: Path) -> N
         as_of=as_of_str,
         now_utc=now_utc,
     )
-    raw_lines_after = paper_log.read_bytes().splitlines()
-    assert len(raw_lines_after) == 2
-    assert raw_lines_after[0] == legacy_bytes
+    assert paper_log.read_bytes() == bytes_after_first
+
+
+@pytest.mark.parametrize("ending", [b"\r\n", b""])
+def test_paper_log_append_keeps_existing_bytes_and_first_write_wins(tmp_path: Path, ending: bytes) -> None:
+    log = tmp_path / "paper.jsonl"
+    legacy = b'{"as_of_utc": "2026-12-26T00:00:00Z", "trial_name": "t", "positions": []}' + ending
+    log.write_bytes(legacy)
+    entry = {"as_of_utc": "2026-12-26T00:00:00Z", "trial_name": "t", "rule_version": PAPER_RULE_VERSION, "n": 1}
+
+    assert _append_paper_log(log, entry) is True
+    after = log.read_bytes()
+    assert after.startswith(legacy)
+    assert after.count(b"\n") == 2
+    assert [json.loads(ln) for ln in after.splitlines()][1]["n"] == 1
+
+    assert _append_paper_log(log, {**entry, "n": 2}) is False
+    assert log.read_bytes() == after
+
+
+def test_paper_log_corrupt_line_raises_without_writing(tmp_path: Path) -> None:
+    log = tmp_path / "paper.jsonl"
+    log.write_bytes(b'{"as_of_utc": "x"}\n{"truncat')
+    with pytest.raises(ValueError, match="line 2"):
+        _append_paper_log(log, {"as_of_utc": "y", "trial_name": "t", "rule_version": "r"})
+    assert log.read_bytes() == b'{"as_of_utc": "x"}\n{"truncat'
+
+
+def test_paper_log_records_price_time_and_unrounded_marks(tmp_path: Path) -> None:
+    panel = _build_synthetic_panel(n_days=90)
+    last_ts = pd.to_datetime(panel["timestamp"], utc=True).max()
+    hl_active = _make_hl_active(panel)
+    hl_active["SOL-USD"]["hl_mark_px"] = 0.000012345678912
+    hl_active["SOL-USD"]["hl_coin"] = "kSOL"
+    hl_active["NOTINPANEL-USD"] = {"hl_coin": "NOTINPANEL", "hl_mark_px": 1.0}
+    kwargs: dict[str, object] = {
+        "panel_df": panel,
+        "hl_active": hl_active,
+        "hl_candles_df": _make_hl_candles(panel),
+        "out_dir": tmp_path / "sig",
+        "now_utc": last_ts + pd.Timedelta(days=1, hours=12),
+    }
+    generate_live_snapshot(**kwargs, paper_log_path=tmp_path / "a.jsonl", prices_at_utc="2026-01-02T12:34:56Z")
+    entry = json.loads((tmp_path / "a.jsonl").read_text(encoding="utf-8"))
+    assert entry["prices_at_utc"] == "2026-01-02T12:34:56Z"
+    assert set(entry["hl_marks"]) == set(panel["symbol"].unique())
+    assert entry["hl_marks"]["SOL-USD"] == {"hl_coin": "kSOL", "mark_px": 0.000012345678912}
+
+    generate_live_snapshot(**kwargs, paper_log_path=tmp_path / "b.jsonl")
+    assert json.loads((tmp_path / "b.jsonl").read_text(encoding="utf-8"))["prices_at_utc"] is None
 
 
 def test_missing_btc_closed_candle_fails_closed_without_writing(tmp_path: Path) -> None:
@@ -767,3 +819,28 @@ def test_hl_response_with_only_an_old_bar_is_logged(
     printed = capsys.readouterr().out
     assert "CRV: 200 OK with no closed daily bar for 2026-12-27 (newest returned: 2026-12-26)" in printed
     assert "BTC:" not in printed
+
+
+def test_main_prices_the_book_after_signal_data_is_downloaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import scripts.live_carry_snapshot as live
+
+    base = tmp_path / "base.parquet"
+    _bn_bars("2026-12-20", "2026-12-24").to_parquet(base, index=False)
+    order: list[str] = []
+    passed: dict[str, object] = {}
+
+    def _universe() -> dict[str, dict[str, object]]:
+        order.append("marks")
+        return {"BTC-USD": {"hl_coin": "BTC", "hl_mark_px": float(len(order))}}
+
+    monkeypatch.setattr(live, "fetch_hyperliquid_active_universe", _universe)
+    monkeypatch.setattr(live, "update_binance_delta_cache", lambda *a, **k: order.append("binance") or pd.DataFrame())
+    monkeypatch.setattr(live, "update_hl_candles_cache", lambda *a, **k: order.append("candles") or pd.DataFrame())
+    monkeypatch.setattr(live, "generate_live_snapshot", lambda **k: passed.update(k) or {})
+    monkeypatch.setattr(live, "_print_summary", lambda summary: None)
+    monkeypatch.setattr("sys.argv", ["x", "--panel-path", str(base)])
+    live.main()
+
+    assert order == ["marks", "binance", "candles", "marks"]
+    assert passed["hl_active"]["BTC-USD"]["hl_mark_px"] == 4.0  # type: ignore[index]
+    assert passed["prices_at_utc"]

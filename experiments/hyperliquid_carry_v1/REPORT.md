@@ -136,6 +136,8 @@ Dev only (`< 2025-11-01`). Reproduce with `python -m experiments.hyperliquid_car
 | Look-ahead coin selection fixed | `31,523` | `+2.144` | `+1.851` | `-17.1%` |
 | **Hyperliquid eligibility applied** | `22,604` | **`+1.318`** | **`+1.063`** | `-14.4%` |
 
+> `+1.318` assumes trading at the UTC close, before the signal files are published. See [section 8](#8-execution-delay-2026-12-28): one day late it is `+1.066`, with a larger drawdown.
+
 Section 4 checked liquidity on Binance only. Of the `31,523` coin-days it could trade, `8,919` (28%) fail the rule the pre-registered test used: `7,817` have a 30-day average Hyperliquid volume under `$1M`, and `1,102` have under 30 bars of history. Costs were flat, so nothing charged for that illiquidity.
 
 **Same formula on the same coin-days, so only the signal venue differs (`10 bp RT`):**
@@ -149,3 +151,17 @@ Section 4 checked liquidity on Binance only. Of the `31,523` coin-days it could 
 - `carry_taker` has no Hyperliquid equivalent, because that venue has no historical taker-flow data.
 - This was not pre-registered, and three Binance variants were tried. Only forward paper tracking or unseen data can confirm it.
 - `leaderboard.csv` was not regenerated and predates the harness fix in PR #11.
+
+## 8. Execution Delay (2026-12-28)
+
+Dev only (`< 2025-11-01`), descriptive. Same command and CSV as section 7 (cases `same_coin_days_delay_1d`, `_2d`). Binance `carry_taker` signal on Hyperliquid-eligible coin-days: the same scores and weights, with each coin's realized return taken 1 or 2 calendar days later. Vol targeting uses the shifted returns too.
+
+| Trade timing | Net SR `10 bp` | Net SR `19 bp` | Max DD `10 bp` | Max DD `19 bp` |
+|---|---:|---:|---:|---:|
+| At the close (section 7) | `+1.318` | `+1.063` | `-14.4%` | `-15.9%` |
+| 1 day late | `+1.066` | `+0.814` | `-23.6%` | `-25.2%` |
+| 2 days late | `+0.930` | `+0.678` | `-24.4%` | `-26.4%` |
+
+- The published result trades at the UTC close, but Binance Vision published the last five days' files (checked 2026-12-28) about 8-11 hours after it.
+- The real delay is under a day, so the 1-day case is a conservative benchmark. It is not an estimate of the executable result.
+- The forward test that measures the actual delay cost is pre-registered in `FORWARD_TEST.md`.

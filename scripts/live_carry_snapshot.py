@@ -16,7 +16,9 @@ Outputs (written atomically):
   - `data/dashboard_signals/<symbol>_signals.json` (v2 schema, `production_ready: false`)
   - `data/dashboard_signals/rankings_hyperliquid_carry_live.json`
   - `data/dashboard_signals/rankings_latest.json`
-  - `data/paper_logs/hyperliquid_carry_v1.jsonl` (idempotent upsert by `(as_of_utc, trial_name, rule_version)`)
+  - `data/paper_logs/hyperliquid_carry_v1.jsonl` (append-only, first write wins per
+    `(as_of_utc, trial_name, rule_version)`; each entry records `prices_at_utc` and unrounded
+    `hl_marks` so `scripts/score_paper_log.py` can price it later)
 
 Eligibility:
   - Hyperliquid 30-day rolling average `quote_volume >= $1,000,000` and `>= 30` prior bars
@@ -815,32 +817,34 @@ def _paper_entry_key(obj: dict[str, Any]) -> tuple[str, str, str]:
     return (str(obj.get("as_of_utc", "")), str(obj.get("trial_name", "")), norm_rv)
 
 
-def _upsert_paper_log(path: Path, entry: dict[str, Any]) -> None:
-    """Idempotently upsert one JSONL line keyed by `(as_of_utc, trial_name, rule_version)`.
+def _append_paper_log(path: Path, entry: dict[str, Any]) -> bool:
+    """Append one JSONL line unless `(as_of_utc, trial_name, rule_version)` is already logged.
 
-    Entries without `rule_version` are treated as `v1` and preserved byte-for-byte intact.
+    First write wins: the original entry holds the prices that were available when the book was
+    first published, so a rerun must not touch it. Existing bytes are never rewritten. Returns
+    True if a line was appended. Raises on a corrupt line rather than skipping it.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     key = _paper_entry_key(entry)
-    kept_lines: list[str] = []
-    if path.exists():
-        with open(path, "r", encoding="utf-8", newline="") as f:
-            for raw_line in f:
-                line = raw_line.rstrip("\r\n")
-                if not line.strip():
-                    continue
-                try:
-                    parsed = json.loads(line)
-                    if isinstance(parsed, dict) and _paper_entry_key(parsed) == key:
-                        continue
-                except json.JSONDecodeError:
-                    pass
-                kept_lines.append(line)
-    kept_lines.append(json.dumps(entry, sort_keys=True, allow_nan=False))
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(kept_lines) + "\n")
-    os.replace(tmp_path, path)
+    existing = path.read_bytes() if path.exists() else b""
+    for line_no, raw_line in enumerate(existing.split(b"\n"), start=1):
+        if not raw_line.strip():
+            continue
+        try:
+            parsed = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Corrupt paper log {path} at line {line_no}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Corrupt paper log {path} at line {line_no}: not a JSON object")
+        if _paper_entry_key(parsed) == key:
+            print(f"Paper log: {key[0]} {key[1]} {key[2]} already logged; keeping the original.")
+            return False
+    line = json.dumps(entry, sort_keys=True, allow_nan=False).encode("utf-8") + b"\n"
+    if existing and not existing.endswith(b"\n"):
+        line = b"\n" + line
+    with open(path, "ab") as f:
+        f.write(line)
+    return True
 
 
 def _clean_stale_exports(out_dir: Path, active_symbols: set[str]) -> list[str]:
@@ -874,6 +878,7 @@ def generate_live_snapshot(
     clean_stale: bool = True,
     cross_venue_csv_path: Path = CROSS_VENUE_CHECK_CSV,
     now_utc: pd.Timestamp | None = None,
+    prices_at_utc: str | None = None,
 ) -> dict[str, Any]:
     """Compute causal Cross-Venue Oracle live book and write dashboard + paper-log outputs."""
     spec = CryptoCarryV3Spec()
@@ -1154,6 +1159,15 @@ def generate_live_snapshot(
             eligibility_verified=eligibility_verified,
         )
 
+    # Every tradable coin, not just held ones: a position that leaves the book still needs an exit
+    # price. `hl_coin` is kept because API coin names are case sensitive (e.g. `kPEPE`).
+    hl_marks: dict[str, dict[str, Any]] = {}
+    for sym in sorted(set(panel["symbol"].astype(str)) & set(hl_active)):
+        meta = hl_active[sym]
+        mark = float(meta.get("hl_mark_px") or 0.0)
+        if np.isfinite(mark) and mark > 0.0:
+            hl_marks[sym] = {"hl_coin": str(meta["hl_coin"]), "mark_px": mark}
+
     paper_entry = {
         "logged_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "as_of_utc": as_of_utc,
@@ -1170,8 +1184,10 @@ def generate_live_snapshot(
         "n_tradable_coins": len(rankings_rows),
         "n_tranche_rolloffs": sum(1 for r in rankings_rows if r["tranche_rolloff"]),
         "positions": positions_log,
+        "prices_at_utc": prices_at_utc,
+        "hl_marks": hl_marks,
     }
-    _upsert_paper_log(paper_log_path, paper_entry)
+    paper_logged = _append_paper_log(paper_log_path, paper_entry)
 
     return {
         "as_of_utc": as_of_utc,
@@ -1188,6 +1204,7 @@ def generate_live_snapshot(
         "net_exposure": net_exp,
         "rankings": rankings_rows,
         "paper_log_path": str(paper_log_path),
+        "paper_logged": paper_logged,
     }
 
 
@@ -1249,6 +1266,7 @@ def main() -> None:
     base_panel["timestamp"] = pd.to_datetime(base_panel["timestamp"], utc=True)
 
     hl_candles_df: pd.DataFrame | None = None
+    prices_at_utc: str | None = None  # offline runs have no live price time, so are never scored
     if args.offline:
         panel = base_panel
         if args.delta_cache.exists():
@@ -1289,6 +1307,10 @@ def main() -> None:
             cache_path=args.hl_candle_cache,
             as_of=args.as_of,
         )
+        # Fetched again now that all signal data is in: the paper test must not enter at prices
+        # from before the signal could be computed, however long the downloads took.
+        hl_active = fetch_hyperliquid_active_universe()
+        prices_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     summary = generate_live_snapshot(
         panel_df=panel,
@@ -1298,6 +1320,7 @@ def main() -> None:
         out_dir=args.out_dir,
         paper_log_path=args.paper_log,
         trial_name=args.trial,
+        prices_at_utc=prices_at_utc,
         export_bars=args.export_bars,
         as_of=args.as_of,
         clean_stale=not args.no_clean_stale,

@@ -136,3 +136,27 @@ def test_hyperliquid_carry_v1_smoke_runs_end_to_end(tmp_path: Path) -> None:
     assert df.loc[0, "beta_hedge_symbol"] == "BTC-USD"
     assert not bool(df.loc[0, "holdout_unlocked"])
     assert np.isfinite(float(df.loc[0, "net_sharpe"]))
+
+
+def test_delay_returns_shifts_only_over_contiguous_dates() -> None:
+    from experiments.hyperliquid_carry_v1.cross_venue_check import delay_returns
+    from src.research.contract import REALIZED_RETURN_COL
+
+    days = pd.to_datetime(["2025-01-01", "2025-01-02", "2025-01-03", "2025-01-05"], utc=True)
+    panel = pd.DataFrame({"symbol": "A-USD", "timestamp": days, "score": 1.0, REALIZED_RETURN_COL: [0.1, 0.2, 0.3, 0.4]})
+
+    one = delay_returns(panel, 1)
+    two = delay_returns(panel, 2)
+
+    np.testing.assert_allclose(one[REALIZED_RETURN_COL], [0.2, 0.3, np.nan, np.nan])
+    np.testing.assert_allclose(two[REALIZED_RETURN_COL], [0.3, np.nan, np.nan, np.nan])
+    assert one["score"].tolist() == [1.0] * 4
+
+
+def test_cross_venue_csv_records_delay_cases() -> None:
+    from experiments.hyperliquid_carry_v1.cross_venue_check import OUT_PATH
+
+    df = pd.read_csv(OUT_PATH)
+    for days, cost, sharpe in ((1, "10bp", 1.066), (1, "19bp", 0.814), (2, "10bp", 0.930), (2, "19bp", 0.678)):
+        row = df.loc[(df["case"] == f"same_coin_days_delay_{days}d") & (df["cost"] == cost)]
+        assert row["net_sharpe"].tolist() == [pytest.approx(sharpe, abs=5e-4)]
