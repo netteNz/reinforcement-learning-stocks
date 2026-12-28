@@ -235,6 +235,8 @@ def evaluate_config(
         "skew": ls["skew"],
         "kurtosis": ls["kurtosis"],
         "n_periods": ls["n_periods"],
+        "n_missing_fwd_held": ls["n_missing_fwd_held"],
+        "missing_fwd_gross_weight": ls["missing_fwd_gross_weight"],
         "periods_per_year": ppy,
         "dsr_single_trial": dsr_single,
         **holdout_metrics,

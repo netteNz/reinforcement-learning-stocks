@@ -176,6 +176,11 @@ def long_short_bucket_metrics(
 
     Uses full L1 one-way traded notional sum(|w_t - w_{t-1}|) * (fee_bps + spread_bps) / 1e4
     so entry/exit/rebalance costs are modeled conservatively without look-ahead.
+
+    Selection never looks at `target_col`: whether a coin's next return exists is unknown at
+    trade time. A held coin whose return is missing books 0.0 (exit at last price) and is
+    reported via `n_missing_fwd_held` (coin-periods) and `missing_fwd_gross_weight` (their
+    summed absolute weight), so callers can see how much P&L rests on that assumption.
     """
     if tranche_days < 1:
         raise ValueError(f"tranche_days must be >= 1, got {tranche_days}")
@@ -189,6 +194,8 @@ def long_short_bucket_metrics(
     gross_rets: list[float] = []
     net_rets: list[float] = []
     turnovers: list[float] = []
+    n_missing_fwd_held = 0
+    missing_fwd_gross_weight = 0.0
 
     use_vol = vol_col is not None and vol_col in scored_panel.columns
     use_block = long_block_col is not None and long_block_col in scored_panel.columns
@@ -197,13 +204,13 @@ def long_short_bucket_metrics(
         and beta_hedge_symbol is not None
         and beta_col in scored_panel.columns
     )
-    req_cols = ["symbol", score_col, target_col]
+    weight_req_cols = ["symbol", score_col]
     if use_vol:
-        req_cols.append(vol_col)  # type: ignore[arg-type]
+        weight_req_cols.append(vol_col)  # type: ignore[arg-type]
     if use_block:
-        req_cols.append(long_block_col)  # type: ignore[arg-type]
+        weight_req_cols.append(long_block_col)  # type: ignore[arg-type]
     if use_beta:
-        req_cols.append(beta_col)  # type: ignore[arg-type]
+        weight_req_cols.append(beta_col)  # type: ignore[arg-type]
 
     target_daily_vol = (
         target_vol_ann / math.sqrt(periods_per_year)
@@ -212,9 +219,11 @@ def long_short_bucket_metrics(
     )
 
     for ts, grp in scored_panel.groupby("timestamp", sort=True):
-        valid = grp[req_cols].replace([np.inf, -np.inf], np.nan).dropna()
+        valid = grp[weight_req_cols].replace([np.inf, -np.inf], np.nan).dropna()
+        target_series = grp[target_col].astype(float).replace([np.inf, -np.inf], np.nan)
         n = len(valid)
-        if n < 2:
+        # No coin has a return yet (trailing bars): there is no period to score.
+        if n < 2 or not target_series.notna().any():
             continue
 
         ts_utc = pd.Timestamp(ts)
@@ -280,7 +289,15 @@ def long_short_bucket_metrics(
 
         all_syms = set(prev_weights) | set(final_weights)
         turnover = sum(abs(final_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
-        ret_map = dict(zip(valid["symbol"].astype(str), valid[target_col].astype(float)))
+        # Use every row on this date, not just `valid`: a coin held from an earlier tranche
+        # may have lost its score today but still moves the portfolio.
+        ret_map = {
+            s: float(r) for s, r in zip(grp["symbol"].astype(str), target_series) if np.isfinite(r)
+        }
+        for s, w in final_weights.items():
+            if abs(w) > 1e-12 and s not in ret_map:
+                n_missing_fwd_held += 1
+                missing_fwd_gross_weight += abs(w)
         gross_unscaled = sum(w * ret_map.get(s, 0.0) for s, w in tranche_weights.items())
         gross = gross_unscaled * scale
         net = gross - turnover * cost_rate
@@ -301,6 +318,8 @@ def long_short_bucket_metrics(
             "skew": 0.0,
             "kurtosis": 3.0,
             "n_periods": int(len(net_rets)),
+            "n_missing_fwd_held": n_missing_fwd_held,
+            "missing_fwd_gross_weight": missing_fwd_gross_weight,
         }
 
     g_arr = np.asarray(gross_rets, dtype=np.float64)
@@ -337,6 +356,8 @@ def long_short_bucket_metrics(
         "skew": skew,
         "kurtosis": kurt,
         "n_periods": int(len(n_arr)),
+        "n_missing_fwd_held": n_missing_fwd_held,
+        "missing_fwd_gross_weight": missing_fwd_gross_weight,
     }
 
 
