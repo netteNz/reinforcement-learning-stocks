@@ -22,15 +22,17 @@ python -m pip install -r requirements.txt -r requirements-research.txt
 
 *(Note: on Blackwell RTX 50-series GPUs, keep `cu128+` PyTorch — see `docs/WORKSTATION_HANDOFF.md`.)*
 
-## Current Status & Open Direction (2026-12-27)
+## Current Status & Open Direction (2026-12-28)
 
 | Track / Item | Status | Summary |
 |---|---|---|
-| `crypto_carry_v2` (Track 1) | **Holdout Passed** | `carry_taker_t3_vt15` cleared 3/3 dev gates and printed `+1.595` net Sharpe (`+39.5%` net, `-12.2%` max DD) on the untouched 394-day holdout (`2025-11-01` → `2026-11-29`, `BTC -47.9%`). Caveat: holdout `BTC` beta `-0.151` (`2026Q3` `-9.0%`). |
-| `edgar_diff_v1` (Track 2) | **Pinned — Next Open Item** | 3-layer SEC EDGAR `10-K`/`10-Q` filing-diff ablation (lexical → `ProsusAI/finbert` → `gemma4:12b`), 25–50 stock local pilot, `holdout_start = 2025-11-01` locked. |
-| `crypto_carry_v3` | **Queued (Workstation)** | 30d rolling `BTC`-beta hedge toward `0.00`, `4h` cadence, 100+ USD-M perp pairs, GPU `rank:pairwise`. |
-| US-Venue Carry Validation | **Queued** | Cross-validate funding rates and execution friction on Hyperliquid / dYdX v4 (Binance Futures is US geo-blocked). |
-| TradeView v2 UI Integration | **Queued** | Surface `schema_version: 2` `research_metrics` and `rankings_<exp_id>.json` in `trading-dashboard`. |
+| `crypto_carry_v2` (Track 1) | **Holdout Passed** (`PR #4`) | `carry_taker_t3_vt15` cleared 3/3 dev gates and printed `+1.595` net Sharpe (`+39.5%` net, `-12.2%` max DD) on the untouched 394-day holdout (`2025-11-01` → `2026-11-29`, `BTC -47.9%`). Caveat: holdout `BTC` beta `-0.151`. |
+| `edgar_diff_v1` (Track 2) | **Merged — NO-GO at 25 stocks** (`PR #6`) | 25-stock 3-layer pilot (`672` scored diffs, holdout locked). `lexical_only`: `Mean IC +0.0438`, `Net SR +0.051`, `1/3` gates. FinBERT/LLM degraded Sharpe. Scale breadth (`edgar_diff_v2`, `max_stale_days=130`). |
+| `crypto_carry_v3` | **Merged — Dev Passed** (`PR #7`) | Causal 30d `BTC`-beta hedge (`b30_hedged_t3_vt15`, holdout locked): `Net SR +1.698`, `Max DD -22.3%`, `DSR(6) 0.9920`, continuous dev `BTC` beta `-0.0340 → -0.0064`. |
+| `hyperliquid_carry_v1` | **PR #8 Open** | US-venue Gate 1 validation on Hyperliquid; discovered **Cross-Venue Oracle** (`data.binance.vision` signal → Hyperliquid execution: `+2.144` Net SR, `-17.1%` Max DD, `-0.0149` `BTC` beta @ `10 bps` RT). |
+| Live Carry Oracle & Export | **PR #9 Open** | Fixed v2 weight export contract + `scripts/live_carry_snapshot.py` (1h `premiumIndexKlines` TWAP funding reconstruction, idempotent paper log, live `2026-12-26` Carry Book). |
+| TradeView Carry Book UI | **Merged & Live on Pi** (`trading-dashboard` `PR #3`) | `GET /api/rankings`, `RESEARCH ONLY` Carry Book, 3-state `1D` markers, `text-muted` contrast, single-row toolbar (`43` signal JSONs mounted read-only). |
+| Phase 4 Scale-Out | **Queued** | **4A:** `4h` carry bucketing + GPU XGBoost ranker (`RTX 5070 Ti`); **4B:** `edgar_diff_v2` lexical-only (`100–150` mid/small-caps); **4C:** `500+` stocks × Gemma-4 (`3990X` + `3090 Ti`). |
 
 ## Key Features
 
@@ -48,8 +50,11 @@ python scripts/run_experiment.py --exp experiments._template.spec --smoke --merg
 # View validated crypto_carry_v2 leaderboard (Rich CLI)
 python scripts/run_experiment.py --exp crypto_carry_v2 --view-only
 
-# Export winning signals to TradeView v2 JSON
-python scripts/run_experiment.py --exp crypto_carry_v2 --export-dashboard data/dashboard_signals
+# Export winning signals to TradeView v2 JSON (explicit trial override)
+python scripts/run_experiment.py --exp crypto_carry_v3 --export-trial b30_hedged_t3_vt15 --export-dashboard data/dashboard_signals
+
+# Refresh live Cross-Venue Oracle Carry Book & append idempotent paper log
+python scripts/live_carry_snapshot.py
 
 # Run test suite
 pytest tests/ -q
@@ -63,5 +68,7 @@ streamlit run src/dashboard/main.py
 - **`PROJECT_STATE.md`** — Current status (`2026-12-27` addendum), open items, and historical record
 - **`docs/WORKSTATION_HANDOFF.md`** — Container/WSL2 setup, dual-GPU sharding, and workstation experiment queue
 - **`experiments/crypto_carry_v2/REPORT.md`** — Track 1 dev & single-shot holdout results
+- **`experiments/crypto_carry_v3/REPORT.md`** — Causal `BTC`-beta hedge dev results (`b30_hedged_t3_vt15`)
+- **`experiments/edgar_diff_v1/REPORT.md`** — 25-stock 3-layer EDGAR pilot results & breadth diagnosis
 - **`experiments/edgar_diff_v1/HYPOTHESIS.md`** — Pinned Track 2 design and pre-run decisions
 - **`CLAUDE.md`** — Development guide, setup, conventions, and workflows

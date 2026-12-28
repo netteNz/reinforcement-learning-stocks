@@ -94,8 +94,13 @@ Recommended GPU assignment:
 |---|---|---|
 | `crypto_carry_v1` | Completed (`PR #3`) | Cached 56-coin USD-M perp panel (`2021-01` → `2026-11`) and alpha-trap diagnostics |
 | `crypto_carry_v2` | **Holdout Passed** (`PR #4`) | `carry_taker_t3_vt15`: `+1.595` net Sharpe, `+39.5%` net, `-12.2%` max DD on 394-day holdout; caveat: `-0.151` `BTC` beta (`2026Q3` `-9.0%`) |
-| `crypto_carry_v3` | **Next Workstation Target** | 30d rolling `BTC`-beta hedge to `0.00`, `--interval 4h`, 100+ USD-M perp pairs, GPU `rank:pairwise` |
-| `edgar_diff_v1` | **Pinned Local Pilot → Scale-Out** | 25–50 stock local pilot first, then 500+ ticker scale-out on 3990X + 3090 Ti / 3080 (`experiments/edgar_diff_v1/HYPOTHESIS.md`) |
+| `edgar_diff_v1` | **Merged — Pilot NO-GO** (`PR #6`) | 25-stock 3-layer pilot (`672` diffs, holdout locked). `lexical_only` `Mean IC +0.0438`, `Net SR +0.051` (`1/3` gates); FinBERT/LLM degraded Sharpe |
+| `crypto_carry_v3` | **Merged — Dev Passed** (`PR #7`) | Causal 30d `BTC`-beta hedge (`b30_hedged_t3_vt15`, holdout locked): `Net SR +1.698`, `Max DD -22.3%`, `DSR(6) 0.9920`, dev `BTC` beta `-0.0340 → -0.0064` |
+| `hyperliquid_carry_v1` | **PR #8 Open** | US-venue Gate 1 validation on Hyperliquid; Cross-Venue Oracle (`data.binance.vision` → Hyperliquid: `+2.144` Net SR, `-17.1%` Max DD, `-0.0149` `BTC` beta @ `10 bps` RT) |
+| `live_carry_snapshot.py` | **PR #9 Open** | Fixed v2 weight export contract + keyless daily Cross-Venue Oracle & idempotent paper log (`2026-12-26` Carry Book live on Pi via `trading-dashboard` `PR #3`) |
+| **Phase 4A** | **Queued (Local RTX 5070 Ti)** | Patch `experiments/crypto_carry_v1/fetch_data.py` for true `4h` bucketing + GPU `xgboost` ranker (`device="cuda"`, `rank:pairwise`/`rank:ndcg`) |
+| **Phase 4B** | **Queued (Local CPU)** | `edgar_diff_v2` lexical-only breadth (`100–150` mid/small-caps, `max_stale_days=130`, `--skip-finbert --skip-llm`) |
+| **Phase 4C** | **Queued (`3990X` + `3090 Ti`)** | `500+` stocks × Gemma-4 LLM scoring (`llm_risk_delta` if Layer 1 clears breadth→Sharpe conversion) |
 
 ---
 

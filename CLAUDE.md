@@ -1,7 +1,7 @@
 # Claude Instructions for RL Stocks Trading Bot
 
 **Project:** Reinforcement Learning Trading Bot / Isolated Quant Research Harness  
-**Last Updated:** 2026-12-27  
+**Last Updated:** 2026-12-28  
 **Python Environment:** `.venv/` (use `.venv/Scripts/python` on Windows, `.venv/bin/python3` on macOS/Linux)
 
 ---
@@ -10,12 +10,14 @@
 
 A **multi-seed RL ensemble trading system** (legacy track, closed) alongside an active **isolated cross-sectional quant research harness (`src/research/`)** with purged walk-forward CV, multi-trial DSR, dual-GPU sharding, and TradeView v2 export.
 
-**Current Status (2026-12-27):**
+**Current Status (2026-12-28):**
 - **0 tickers are `production_ready: true`** in `staging/models/ensemble_config.json` (NVDA, AMD, MU, AMZN, GOOGL are `false`; AAPL is `"monitor"`).
 - **Single-stock PPO training and daily price-signal search are CLOSED** after Stages 1–3 (`sessions/session-2026-12-10-s1-s3-conclusions.md`).
 - **Equity market-timing (200-day SMA trend rule, `halfway` buy-back rule, recovery rules) is PARKED** (`sessions/session-2026-12-11-fund-backtests-and-buyback-rule.md`).
-- **Active research harness (`src/research/`):** Track 1 (`crypto_carry_v2`, `experiments/crypto_carry_v2/REPORT.md`) cleared 3/3 dev gates and passed the single-shot 394-day holdout (`carry_taker_t3_vt15`: `+1.595` net Sharpe, `-12.2%` max DD, caveat: `-0.151` `BTC` beta).
-- **Pinned open roadmap:** 1) Track 2 `edgar_diff_v1` local pilot (`experiments/edgar_diff_v1/HYPOTHESIS.md`), 2) `crypto_carry_v3` beta-neutral workstation scale-out, 3) US-venue carry validation (Hyperliquid / dYdX v4), 4) TradeView v2 UI integration. See `PROJECT_STATE.md` and `docs/WORKSTATION_HANDOFF.md`.
+- **Track 1 (`crypto_carry_v2` PR #4 & `crypto_carry_v3` PR #7):** `v2` passed the single-shot 394-day holdout (`carry_taker_t3_vt15`: `+1.595` net Sharpe, `-12.2%` max DD); `v3` added causal 30d `BTC`-beta hedging (`b30_hedged_t3_vt15`: dev `Net SR +1.698`, `Max DD -22.3%`, `DSR(6) 0.9920`, `BTC` beta `-0.0340 → -0.0064`, holdout locked).
+- **Track 2 (`edgar_diff_v1` PR #6):** 25-stock pilot merged (`lexical_only`: `Mean IC +0.0438`, `Net SR +0.051`, `1/3` gates; FinBERT/LLM degraded Sharpe); holdout locked. Scale breadth via `edgar_diff_v2` (`max_stale_days=130`).
+- **Open code PRs & live integration:** PR #8 (`exp/hyperliquid-carry-v1`: Cross-Venue Oracle `+2.144` Net SR @ `10 bps` RT), PR #9 (`feature/carry-export-live-oracle`: v2 weight export contract + `scripts/live_carry_snapshot.py`), and `trading-dashboard` PR #3 (`1f940fb`, Carry Book + 3-state markers live on Raspberry Pi).
+- **Phase 4 queue:** **4A** (`4h` bucketing in `experiments/crypto_carry_v1/fetch_data.py` + GPU XGBoost ranker on RTX 5070 Ti), **4B** (`edgar_diff_v2` lexical-only `100–150` mid/small-caps), **4C** (`500+` stocks × Gemma-4 on `3990X` + `3090 Ti`). See `PROJECT_STATE.md` and `docs/WORKSTATION_HANDOFF.md`.
 - **`EnsembleAgent` (`src/trading_agent.py`) enforces `production_ready`:** raises `RuntimeError` for `production_ready: false` (or unset/`null`) unless `allow_unvalidated=True` is explicitly passed for offline diagnostics.
 
 ---

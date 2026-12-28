@@ -1,10 +1,30 @@
 # Project State: Reinforcement Learning Stocks
-**Date:** December 27, 2026 (historical sections below: May–December 26, 2026)  
-**Phase:** Isolated Cross-Sectional Research — Track 1 Holdout Passed; Track 2 Pinned as Next Open Item
+**Date:** December 28, 2026 (historical sections below: May–December 27, 2026)  
+**Phase:** Isolated Cross-Sectional Research — Carry v3 Merged, Live Cross-Venue Oracle & TradeView Carry Book Deployed; Phase 4 Queued
 
 ---
 
-## STATUS & DIRECTION ADDENDUM — 2026-12-27 (current)
+## STATUS & DIRECTION ADDENDUM — 2026-12-28 (current)
+
+- **Legacy RL / Production Gate (Unchanged):** `0` tickers are `production_ready: true` in `staging/models/ensemble_config.json`; single-stock PPO training and daily price-signal search remain **CLOSED**.
+- **Completed / Merged on `main`:**
+  - **Track 2 (`edgar_diff_v1`, PR #6 `bc9209f`, `experiments/edgar_diff_v1/REPORT.md`):** 25-stock 3-layer SEC EDGAR `10-K`/`10-Q` filing-diff pilot (`672` scored diffs, `46,625` panel rows, holdout locked `>= 2025-11-01`). `lexical_only` top trial (`Mean IC +0.0438`, `IC-IR +0.225`, `Net SR +0.051`, `Max DD -20.4%`, `DSR(6) 0.1190`, `1/3` gates); FinBERT/LLM layers degraded net Sharpe (`-0.084` to `-0.364`). Verdict: **NO-GO at 25 stocks** — scale breadth with `max_stale_days=130` (`edgar_diff_v2`).
+  - **Track 1 (`crypto_carry_v3`, PR #7 `35fc2c1`, `experiments/crypto_carry_v3/REPORT.md`):** Causal 30d/60d rolling `BTC`-beta hedge overlay on cached 56-coin `1d` panel (holdout locked `>= 2025-11-01`). `b30_hedged_t3_vt15` cleared **3/3 dev gates** (`Net SR +1.698` vs `v2` `+1.541`, `Max DD -22.3%`, `DSR(6) 0.9920`, `Mean IC +0.0245`, continuous dev `BTC` beta `-0.0340 → -0.0064`).
+  - **TradeView Carry Book UI (`trading-dashboard` PR #3 `1f940fb`, live on Pi):** `GET /api/rankings` (strict `RL_SIGNALS_DIR` scoping), `RLAgentMetrics` Carry Book (`RESEARCH ONLY`), 3-state `rlTradeMarkers` (`Long`/`Short`/`Hedge`/`Exit`), `text-muted` contrast token, single-row toolbar. Verified (`140` backend pytest, `13` frontend tests, GHCR ARM64 run `52227524948`, `43` signal JSONs mounted read-only at `/data/signals`).
+- **Open Code PRs (Unmerged, awaiting explicit go):**
+  - **PR #8 (`exp/hyperliquid-carry-v1` @ `db8767b`):** US-venue Gate 1 validation on Hyperliquid; discovered **Cross-Venue Oracle** (`data.binance.vision` keyless signal → Hyperliquid execution: `+2.144` Net SR, `-17.1%` Max DD, `-0.0149` `BTC` beta at `10 bps` RT).
+  - **PR #9 (`feature/carry-export-live-oracle` @ `17e29ba`):** Fixed v2 weight export contract (`validation.py`, `contract.py`, `runner.py`, `run_experiment.py`) and built `scripts/live_carry_snapshot.py` (1h `premiumIndexKlines` TWAP funding reconstruction `r = 0.9988`, idempotent `data/paper_logs/hyperliquid_carry_v1.jsonl`, live `2026-12-26T00:00:00Z` Carry Book with `35` coins / `19` active legs).
+
+### Open Items & Phase 4 Queue (Ordered)
+1. **Merge open PRs:** Review/merge RL repo PRs #8 & #9 (plus docs PRs in both repos) on explicit user go.
+2. **Optional Pi polish / automation:** Schedule daily `live_carry_snapshot.py` + `scp` sync to Pi (zero restart needed via `st_mtime` cache invalidation); optional compact `1D` marker labels in `trading-dashboard/frontend/src/lib/bars.js`.
+3. **Phase 4A (local RTX 5070 Ti):** Patch `experiments/crypto_carry_v1/fetch_data.py` (`parse_*_csv_bytes`) for true `4h` bucketing + GPU `xgboost` ranker (`device="cuda"`, `rank:pairwise`/`rank:ndcg`).
+4. **Phase 4B (local CPU):** `edgar_diff_v2` lexical-only breadth (`100–150` mid/small-caps, `max_stale_days=130`, `--skip-finbert --skip-llm`).
+5. **Phase 4C (`3990X` + `3090 Ti` overnight):** `500+` stocks × Gemma-4 LLM scoring (`llm_risk_delta` if Layer 1 clears breadth→Sharpe conversion).
+
+---
+
+## STATUS & DIRECTION ADDENDUM — 2026-12-27 (superseded above)
 
 - **Legacy RL / Production Gate (Unchanged):** `0` tickers are `production_ready: true` in `staging/models/ensemble_config.json`; single-stock PPO training and daily price-signal search remain **CLOSED**; `EnsembleAgent` (`src/trading_agent.py`) enforces the safety guard.
 - **Active Research Architecture (`src/research/`):** Anti-overfit cross-sectional harness (`contract.py`, `validation.py`, `runner.py`, `display.py` Rich CLI viewer, `scripts/run_experiment.py`), multi-worker / dual-GPU sharding, TradeView `schema_version: 2` export contract (`production_ready: false`), and workstation container/handoff (`Dockerfile.research`, `docs/WORKSTATION_HANDOFF.md`) merged via PRs #2–#4.
