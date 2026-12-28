@@ -1,6 +1,6 @@
 # Hypothesis: `edgar_diff_v1`
 
-- **Status:** Pinned — Next Open Item (Track 2 local pilot design vetted 2026-12-27; implementation paused until resumed)
+- **Status:** Local pilot implemented (`exp/edgar-diff-v1`, 2026-12-28); ready for 1-ticker live probe and 25-stock pilot run
 - **Market:** `stocks`
 - **Branch:** `exp/edgar-diff-v1`
 - **Locked OOS Holdout Start:** `2025-11-01` (aligned with `crypto_carry_v2`; never touched until dev gates clear and single-shot unlock is approved)
@@ -10,7 +10,7 @@ Information-processing latency in unstructured corporate disclosures (quarter-ov
 
 - **Layer 1 (Lexical / *Lazy Prices*):** TF-IDF cosine distance, Jaccard token diff, net length delta, and risk-word delta (zero-GPU baseline).
 - **Layer 2 (FinBERT):** `ProsusAI/finbert` (`bf16`) sentiment/tone shift on changed prose snippets.
-- **Layer 3 (Local LLM):** `gemma4:12b` via Ollama (`127.0.0.1:11434`) locally — or 14B–32B quantized models on the workstation RTX 3090 Ti (24 GB) — emitting structured JSON scores (`risk_delta`, `guidance_tone`, `novelty`, `confidence`) cached resumably to gitignored `artifacts/llm_scores.jsonl`.
+- **Layer 3 (Local LLM):** `gemma-4-12b-abliterated` via `llama-server` OpenAI-compatible router (`http://127.0.0.1:8080/v1/chat/completions`) locally — or 14B–32B quantized models on the workstation RTX 3090 Ti (24 GB) — running with `"chat_template_kwargs": {"enable_thinking": false}` (~8× faster than UI default thinking ON), strict `json_schema` `response_format` (no `maxLength` clip on `rationale`), calibrated `risk_delta` prompt forbidding positive revenue/buybacks from offsetting risks, and Pydantic validation (`EdgarDiffScore`). `confidence` is logged as diagnostic only (flat ~0.9 in live calibration). Scores cache resumably to gitignored `artifacts/llm_scores.jsonl` keyed by `accession`.
 
 ## 2. Dataset, Timestamp Discipline & Survivorship Check
 - **Source:** Free SEC EDGAR REST API (`company_tickers.json`, `data.sec.gov/submissions/CIK*.json`, `www.sec.gov/Archives/edgar/data/...`), polite rate limit `<= 8 req/s`.
@@ -27,7 +27,7 @@ Information-processing latency in unstructured corporate disclosures (quarter-ov
 - 6-trial dev grid comparing Layer 1, Layer 2, Layer 3, and combined ranks under multi-trial DSR.
 
 ## 4. Hardware Plan (Local Pilot vs Workstation Scale-Out)
-- **Local Windows pilot:** RTX 5070 Ti (16 GB Blackwell `sm_120`, keep `.venv` `torch` `cu128+` untouched — never overwrite with `cu124`) + local Ollama / HuggingFace model cache.
+- **Local Windows pilot:** RTX 5070 Ti (16 GB Blackwell `sm_120`, keep `.venv` `torch` `cu128+` untouched — never overwrite with `cu124`) + local `llama-server` (`E:\llm-models\tools\llama.cpp\llama-server.exe`) / HuggingFace cache (`E:\llm-models\cache\huggingface`). Layer 2 FinBERT runs first and explicitly frees VRAM before Layer 3 starts `llama-server`.
 - **Workstation scale-out:**
   - **RTX 3090 Ti (24 GB, `--gpu 0`):** local 14B–32B quantized LLM (vLLM / Ollama) generating structured JSON diff scores.
   - **RTX 3080 (10/12 GB, `--gpu 1`):** FinBERT / embedding extraction + cosine similarity diffs.
@@ -39,10 +39,10 @@ Information-processing latency in unstructured corporate disclosures (quarter-ov
 - Multi-trial Deflated Sharpe Ratio (`dsr_multi_trial`) > `0.95`
 - Single-shot `--unlock-holdout` confirms sign and stability
 
-## 6. Pinned Pre-Run Decisions (Confirm Before Resuming)
-- **Q1 — Layer 2 dependencies:** install `transformers` + `safetensors` into `.venv` for `ProsusAI/finbert` (preserving `cu128+` PyTorch), or run Layer 1 (Lexical) + Layer 3 (`gemma4:12b`) only?
-- **Q2 — Pilot universe size:** 50 diversified stocks across 11 GICS sectors (~1,000–1,200 filings) vs 25 stocks (~500 filings)?
-- **Q3 — EDGAR header:** configure compliant `SEC_USER_AGENT` (`AppName/1.0 (contact@domain.tld)`) in gitignored `.env`.
+## 6. Resolved Pre-Run Decisions
+- **Q1 — Layer 2 dependencies (Resolved):** `transformers`, `safetensors`, `lxml`, and `pydantic` are installed in `.venv` while preserving `cu128+` PyTorch; Layer 2 uses `dtype=torch.bfloat16` (`transformers 5.27.1`).
+- **Q2 — Pilot universe size (Resolved):** 25-stock pilot (`UNIVERSE_25 = UNIVERSE_50[:25]`) interleaved across all 11 GICS sectors (2–3 tickers per sector, large + mid caps). Expanding 25 → 50 reuses 100% of cached artifacts.
+- **Q3 — EDGAR header (Resolved):** compliant `SEC_USER_AGENT` (`AppName/1.0 (contact@domain.tld)`) is configured in gitignored `.env` and never echoed or logged.
 
 ## 7. Dashboard Integration
 Export the winning config's OOS signals with:
