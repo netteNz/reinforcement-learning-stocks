@@ -340,3 +340,170 @@ def test_render_leaderboard_rich_output() -> None:
     assert "Holdout Vault Results" in out2
 
 
+def test_long_short_bucket_metrics_return_weights_and_live_bar() -> None:
+    panel = _make_panel(n_days=40)
+    base = long_short_bucket_metrics(panel, top_frac=0.33, fee_bps=5.0, spread_bps=5.0)
+    metrics, weights_df = long_short_bucket_metrics(
+        panel,
+        top_frac=0.33,
+        fee_bps=5.0,
+        spread_bps=5.0,
+        return_weights=True,
+    )
+    assert metrics == base
+    assert not weights_df.empty
+    assert set(["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale", "port_net_ret"]).issubset(
+        weights_df.columns
+    )
+
+    # Verify per-period realized net returns reproduce cum_return_net exactly.
+    port_rets = (
+        weights_df.drop_duplicates(subset=["timestamp"], keep="last")
+        .sort_values("timestamp")["port_net_ret"]
+        .to_numpy(dtype=np.float64)
+    )
+    reproduced_cum = float(np.prod(1.0 + np.clip(port_rets, -0.999, None)) - 1.0)
+    assert reproduced_cum == pytest.approx(base["cum_return_net"], abs=1e-12)
+
+    # Reconstruct gross/turnover from emitted target weights to verify exact accounting.
+    cost_rate = (5.0 + 5.0) / 10_000.0
+    ret_lookup = panel.set_index(["timestamp", "symbol"])["fwd_return"].to_dict()
+    prev_w: dict[str, float] = {}
+    rebuilt_nets: list[float] = []
+    for ts, grp in weights_df.groupby("timestamp", sort=True):
+        cur_w = dict(zip(grp["symbol"].astype(str), grp["target_weight"].astype(float)))
+        syms = set(prev_w) | set(cur_w)
+        turnover = sum(abs(cur_w.get(s, 0.0) - prev_w.get(s, 0.0)) for s in syms)
+        gross = sum(w * float(ret_lookup[(ts, s)]) for s, w in cur_w.items() if abs(w) > 0.0)
+        rebuilt_nets.append(gross - turnover * cost_rate)
+        prev_w = cur_w
+    np.testing.assert_allclose(rebuilt_nets, port_rets, atol=1e-12)
+
+    # Appending a final live bar with NaN fwd_return must emit weights without altering stats.
+    last_ts = panel["timestamp"].max()
+    live_bar = panel.loc[panel["timestamp"] == last_ts].copy()
+    live_bar["timestamp"] = last_ts + pd.Timedelta(days=1)
+    live_bar["fwd_return"] = np.nan
+    with_live = pd.concat([panel, live_bar], ignore_index=True)
+
+    live_metrics, live_weights = long_short_bucket_metrics(
+        with_live,
+        top_frac=0.33,
+        fee_bps=5.0,
+        spread_bps=5.0,
+        return_weights=True,
+        include_live_bar=True,
+    )
+    assert live_metrics == base
+    live_ts = live_bar["timestamp"].iloc[0]
+    live_rows = live_weights.loc[live_weights["timestamp"] == live_ts]
+    assert not live_rows.empty
+    assert live_rows["port_net_ret"].isna().all()
+    assert (live_rows["target_weight"] > 0).any()
+    assert (live_rows["target_weight"] < 0).any()
+
+
+def test_simulate_equity_summary_supports_shorts_mark_to_market() -> None:
+    from src.research.contract import _simulate_equity_summary
+
+    # Short at 100, drop to 80, close -> +20% on 80% notional = +16% return.
+    short_win = [
+        {"price": 100.0, "action": -1},
+        {"price": 90.0, "action": -1},
+        {"price": 80.0, "action": 0},
+    ]
+    res = _simulate_equity_summary(short_win, initial_balance=1000.0)
+    assert res["simulated_return_pct"] == pytest.approx(16.0, abs=0.01)
+    assert res["simulated_final_balance"] == pytest.approx(1160.0, abs=0.01)
+    assert res["simulated_trade_count"] == 2
+    assert res["simulated_max_dd_pct"] == pytest.approx(0.0, abs=0.01)
+
+    # Flat prices on long entry/exit must never inflate equity.
+    flat = [
+        {"price": 100.0, "action": 1},
+        {"price": 100.0, "action": 1},
+        {"price": 100.0, "action": 0},
+    ]
+    res_flat = _simulate_equity_summary(flat, initial_balance=1000.0)
+    assert res_flat["simulated_return_pct"] == pytest.approx(0.0, abs=0.01)
+    assert res_flat["simulated_final_balance"] == pytest.approx(1000.0, abs=0.01)
+
+
+def test_select_export_candidate_prefers_gate_passing_over_dd_breach() -> None:
+    from src.research.runner import _select_export_candidate
+
+    cfg_bad_dd = ExperimentConfig(exp_id="e", market="crypto", holdout_start="2025-11-01", params={"name": "high_sr_bad_dd"})
+    cfg_good = ExperimentConfig(exp_id="e", market="crypto", holdout_start="2025-11-01", params={"name": "gate_passing"})
+    empty_df = pd.DataFrame()
+    candidates = [
+        (cfg_bad_dd, {"net_sharpe": 1.80, "max_drawdown": -0.40}, empty_df),
+        (cfg_good, {"net_sharpe": 1.69, "max_drawdown": -0.22}, empty_df),
+    ]
+    chosen_cfg, _, _ = _select_export_candidate(candidates)
+    assert chosen_cfg.params["name"] == "gate_passing"
+
+    explicit_cfg, _, _ = _select_export_candidate(candidates, explicit_trial="high_sr_bad_dd")
+    assert explicit_cfg.params["name"] == "high_sr_bad_dd"
+
+    with pytest.raises(ValueError, match="not found in assigned shard"):
+        _select_export_candidate(candidates, explicit_trial="missing_trial")
+
+
+def test_export_panel_blocks_holdout_leak_and_writes_3state_actions(tmp_path: Path) -> None:
+    from src.research.runner import _export_panel_to_dashboard
+
+    panel = _make_panel(n_days=40)
+    cutoff = pd.Timestamp(panel["timestamp"].sort_values().unique()[30]).strftime("%Y-%m-%d")
+    panel["is_holdout"] = panel["timestamp"] >= pd.Timestamp(cutoff, tz="UTC")
+    cfg = ExperimentConfig(
+        exp_id="export_guard_test",
+        market="crypto",
+        holdout_start=cutoff,
+        top_frac=0.33,
+        params={"name": "test_trial"},
+    )
+    metrics_row = {
+        "exp_id": cfg.exp_id,
+        "market": cfg.market,
+        "interval": "1d",
+        "holdout_start": cutoff,
+        "holdout_unlocked": False,
+        "mean_ic": 0.05,
+        "ic_ir": 0.4,
+        "gross_sharpe": 1.8,
+        "net_sharpe": 1.6,
+        "max_drawdown": -0.15,
+        "cum_return_net": 0.42,
+        "avg_turnover": 0.25,
+        "dsr_single_trial": 0.97,
+        "n_periods": 30,
+        "periods_per_year": 365.0,
+        "params_json": json.dumps({"name": "test_trial"}),
+    }
+
+    _export_panel_to_dashboard(
+        scored_panel=panel,
+        metrics_row=metrics_row,
+        config=cfg,
+        out_dir=tmp_path,
+    )
+
+    rankings = json.loads((tmp_path / "rankings_export_guard_test.json").read_text(encoding="utf-8"))
+    assert rankings["schema_version"] == 2
+    assert rankings["production_ready"] is False
+    assert rankings["trial_name"] == "test_trial"
+    assert pd.Timestamp(rankings["as_of_utc"]) < pd.Timestamp(cutoff, tz="UTC")
+    sides = {r["side"] for r in rankings["rankings"]}
+    assert "LONG" in sides and "SHORT" in sides
+    assert rankings["research_metrics"]["max_drawdown"] == pytest.approx(-0.15)
+    assert rankings["research_metrics"]["cum_return_net"] == pytest.approx(0.42)
+
+    actions_seen: set[int] = set()
+    for p in tmp_path.glob("*_signals.json"):
+        data = json.loads(p.read_text(encoding="utf-8"))
+        for sig in data["signals"]:
+            actions_seen.add(int(sig["action"]))
+            assert pd.Timestamp(sig["date"], unit="s", tz="UTC") < pd.Timestamp(cutoff, tz="UTC")
+    assert {-1, 1}.issubset(actions_seen)
+
+

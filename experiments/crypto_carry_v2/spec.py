@@ -52,6 +52,7 @@ class CryptoCarryV2Spec:
 
     exp_id = "crypto_carry_v2"
     market = "crypto"
+    default_export_trial = "carry_taker_t3_vt15"
 
     def default_configs(self, smoke: bool = False) -> list[ExperimentConfig]:
         if smoke:

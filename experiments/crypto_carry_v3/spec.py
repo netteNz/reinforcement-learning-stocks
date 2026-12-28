@@ -85,6 +85,7 @@ class CryptoCarryV3Spec:
 
     exp_id = "crypto_carry_v3"
     market = "crypto"
+    default_export_trial = "b30_hedged_t3_vt15"
 
     def __init__(self) -> None:
         self._v2 = CryptoCarryV2Spec()

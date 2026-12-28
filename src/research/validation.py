@@ -164,7 +164,10 @@ def long_short_bucket_metrics(
     beta_col: str | None = None,
     beta_hedge_symbol: str | None = None,
     beta_hedge_cap: float = 0.75,
-) -> dict[str, float]:
+    *,
+    return_weights: bool = False,
+    include_live_bar: bool = False,
+) -> dict[str, float] | tuple[dict[str, float], pd.DataFrame]:
     """Compute gross/net Sharpe, turnover, drawdown, and higher moments for bucket portfolios.
 
     Supports optional:
@@ -173,6 +176,10 @@ def long_short_bucket_metrics(
       - `tranche_days`: overlapping H-day tranche weight averaging (eliminates rebalance-phase luck)
       - `target_vol_ann`: strictly lagged trailing-window portfolio vol-targeting (capped at 1.0x)
       - `beta_col` + `beta_hedge_symbol`: causal ex-ante beta hedge overlay (capped at +/-beta_hedge_cap)
+      - `return_weights`: when True, returns `(metrics_dict, weights_df)` with post-tranche,
+        post-hedge, post-vol-target weights and realized period net returns
+      - `include_live_bar`: when True, emits causal weights on trailing bars whose `target_col`
+        is NaN without updating return/vol-target statistics
 
     Uses full L1 one-way traded notional sum(|w_t - w_{t-1}|) * (fee_bps + spread_bps) / 1e4
     so entry/exit/rebalance costs are modeled conservatively without look-ahead.
@@ -189,6 +196,7 @@ def long_short_bucket_metrics(
     gross_rets: list[float] = []
     net_rets: list[float] = []
     turnovers: list[float] = []
+    weight_records: list[dict[str, object]] = []
 
     use_vol = vol_col is not None and vol_col in scored_panel.columns
     use_block = long_block_col is not None and long_block_col in scored_panel.columns
@@ -197,13 +205,13 @@ def long_short_bucket_metrics(
         and beta_hedge_symbol is not None
         and beta_col in scored_panel.columns
     )
-    req_cols = ["symbol", score_col, target_col]
+    weight_req_cols = ["symbol", score_col]
     if use_vol:
-        req_cols.append(vol_col)  # type: ignore[arg-type]
+        weight_req_cols.append(vol_col)  # type: ignore[arg-type]
     if use_block:
-        req_cols.append(long_block_col)  # type: ignore[arg-type]
+        weight_req_cols.append(long_block_col)  # type: ignore[arg-type]
     if use_beta:
-        req_cols.append(beta_col)  # type: ignore[arg-type]
+        weight_req_cols.append(beta_col)  # type: ignore[arg-type]
 
     target_daily_vol = (
         target_vol_ann / math.sqrt(periods_per_year)
@@ -212,7 +220,13 @@ def long_short_bucket_metrics(
     )
 
     for ts, grp in scored_panel.groupby("timestamp", sort=True):
-        valid = grp[req_cols].replace([np.inf, -np.inf], np.nan).dropna()
+        if include_live_bar:
+            valid = grp[weight_req_cols].replace([np.inf, -np.inf], np.nan).dropna()
+            target_series = grp.loc[valid.index, target_col].replace([np.inf, -np.inf], np.nan)
+        else:
+            valid = grp[[*weight_req_cols, target_col]].replace([np.inf, -np.inf], np.nan).dropna()
+            target_series = valid[target_col]
+
         n = len(valid)
         if n < 2:
             continue
@@ -260,6 +274,7 @@ def long_short_bucket_metrics(
             tranche_weights = raw_weights
 
         # Apply strictly causal ex-ante beta hedge BEFORE vol-targeting, turnover, and P&L.
+        hedge_w = 0.0
         if use_beta and beta_hedge_symbol is not None:
             valid_syms = set(valid["symbol"].astype(str))
             if beta_hedge_symbol in valid_syms:
@@ -276,23 +291,48 @@ def long_short_bucket_metrics(
         else:
             scale = 1.0
 
+        scaled_hedge_w = float(hedge_w * scale)
         final_weights = {s: w * scale for s, w in tranche_weights.items()}
 
-        all_syms = set(prev_weights) | set(final_weights)
-        turnover = sum(abs(final_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
-        ret_map = dict(zip(valid["symbol"].astype(str), valid[target_col].astype(float)))
-        gross_unscaled = sum(w * ret_map.get(s, 0.0) for s, w in tranche_weights.items())
-        gross = gross_unscaled * scale
-        net = gross - turnover * cost_rate
+        has_realized_ret = (not include_live_bar) or bool(target_series.notna().all())
+        if has_realized_ret:
+            all_syms = set(prev_weights) | set(final_weights)
+            turnover = sum(abs(final_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
+            ret_map = dict(zip(valid["symbol"].astype(str), target_series.astype(float)))
+            gross_unscaled = sum(w * ret_map.get(s, 0.0) for s, w in tranche_weights.items())
+            gross = gross_unscaled * scale
+            net = gross - turnover * cost_rate
 
-        gross_rets.append(gross)
-        net_rets.append(net)
-        turnovers.append(turnover)
-        unscaled_rets.append(gross_unscaled)
+            gross_rets.append(gross)
+            net_rets.append(net)
+            turnovers.append(turnover)
+            unscaled_rets.append(gross_unscaled)
+            port_net_ret = float(net)
+        else:
+            # Live bar without realized fwd_return: expose causal weights without mutating stats.
+            port_net_ret = float("nan")
+
+        if return_weights:
+            emit_syms = sorted(
+                set(valid["symbol"].astype(str))
+                | {s for s, w in final_weights.items() if abs(w) > 1e-12}
+            )
+            for sym in emit_syms:
+                weight_records.append(
+                    {
+                        "timestamp": ts_utc,
+                        "symbol": sym,
+                        "target_weight": float(final_weights.get(sym, 0.0)),
+                        "btc_hedge_weight": scaled_hedge_w,
+                        "vol_scale": float(scale),
+                        "port_net_ret": port_net_ret,
+                    }
+                )
+
         prev_weights = final_weights
 
     if len(net_rets) < 2:
-        return {
+        metrics_dict = {
             "gross_sharpe": 0.0,
             "net_sharpe": 0.0,
             "avg_turnover": float(np.mean(turnovers)) if turnovers else 0.0,
@@ -302,6 +342,13 @@ def long_short_bucket_metrics(
             "kurtosis": 3.0,
             "n_periods": int(len(net_rets)),
         }
+        if not return_weights:
+            return metrics_dict
+        weights_df = pd.DataFrame(
+            weight_records,
+            columns=["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale", "port_net_ret"],
+        )
+        return metrics_dict, weights_df
 
     g_arr = np.asarray(gross_rets, dtype=np.float64)
     n_arr = np.asarray(net_rets, dtype=np.float64)
@@ -328,7 +375,7 @@ def long_short_bucket_metrics(
     if not np.isfinite(kurt):
         kurt = 3.0
 
-    return {
+    metrics_dict = {
         "gross_sharpe": gross_sharpe,
         "net_sharpe": net_sharpe,
         "avg_turnover": float(np.mean(turnovers)),
@@ -338,6 +385,13 @@ def long_short_bucket_metrics(
         "kurtosis": kurt,
         "n_periods": int(len(n_arr)),
     }
+    if not return_weights:
+        return metrics_dict
+    weights_df = pd.DataFrame(
+        weight_records,
+        columns=["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale", "port_net_ret"],
+    )
+    return metrics_dict, weights_df
 
 
 def deflated_sharpe_ratio(

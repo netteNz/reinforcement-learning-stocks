@@ -107,7 +107,7 @@ def _validate_symbol(symbol: str) -> str:
 def _simulate_equity_summary(
     signals: list[dict[str, Any]], initial_balance: float = 1000.0
 ) -> dict[str, Any]:
-    """Compute lightweight simulated long/flat stats for v1 dashboard panel parity."""
+    """Compute lightweight simulated long/short/flat mark-to-market stats for v1 panel parity."""
     if not signals:
         return {
             "simulated_return_pct": 0.0,
@@ -117,6 +117,7 @@ def _simulate_equity_summary(
         }
 
     balance = initial_balance
+    pos_dir = 0
     shares = 0.0
     entry_price = 0.0
     trade_count = 0
@@ -128,23 +129,25 @@ def _simulate_equity_summary(
         if price <= 0.0:
             continue
         action = int(sig["action"])
-        if action == 1 and shares == 0.0:
+        if pos_dir != 0 and action != pos_dir:
+            balance += pos_dir * shares * (price - entry_price)
+            shares = 0.0
+            pos_dir = 0
+            trade_count += 1
+        if pos_dir == 0 and action in (1, -1) and balance > 0.0:
             shares = (balance * 0.8) / price
             entry_price = price
-            trade_count += 1
-        elif action == 0 and shares > 0.0:
-            balance = balance - (shares * entry_price) + (shares * price)
-            shares = 0.0
+            pos_dir = action
             trade_count += 1
 
-        current = balance + (shares * price) if shares > 0.0 else balance
+        current = balance + pos_dir * shares * (price - entry_price) if pos_dir != 0 else balance
         peak = max(peak, current)
         if peak > 0.0:
             max_dd = max(max_dd, (peak - current) / peak * 100.0)
 
-    if shares > 0.0:
+    if pos_dir != 0:
         final_price = float(signals[-1]["price"])
-        balance = balance - (shares * entry_price) + (shares * final_price)
+        balance += pos_dir * shares * (final_price - entry_price)
 
     ret_pct = (balance - initial_balance) / initial_balance * 100.0
     return {
@@ -184,18 +187,23 @@ def build_signal_export_v2(
         raise ValueError(f"market must be one of {sorted(_VALID_MARKETS)}, got {market!r}")
 
     net_sharpe = float(research_metrics.get("net_sharpe", 0.0))
-    normalized_signals = [
-        {
-            "date": int(s["date"]),
-            "price": float(s["price"]),
-            "action": int(s["action"]),
-            "confidence": float(s["confidence"]),
-            "signal_score": float(s.get("signal_score", 0.0)),
-            "rank_pct": float(s["rank_pct"]) if s.get("rank_pct") is not None else None,
-            "reason": str(s.get("reason", "")),
-        }
-        for s in signals
-    ]
+    normalized_signals: list[dict[str, Any]] = []
+    for s in signals:
+        action = int(s["action"])
+        if action not in (-1, 0, 1):
+            raise ValueError(f"Invalid signal action {action!r} for {clean_symbol}; expected -1, 0, or 1")
+        normalized_signals.append(
+            {
+                "date": int(s["date"]),
+                "price": float(s["price"]),
+                "action": action,
+                "target_weight": round(float(s.get("target_weight", 0.0)), 6),
+                "confidence": float(s["confidence"]),
+                "signal_score": float(s.get("signal_score", 0.0)),
+                "rank_pct": float(s["rank_pct"]) if s.get("rank_pct") is not None else None,
+                "reason": str(s.get("reason", "")),
+            }
+        )
 
     return {
         # v1 keys consumed by trading-dashboard today
@@ -232,15 +240,42 @@ def write_rankings_export(
     as_of_utc: str,
     rankings_rows: list[dict[str, Any]],
     out_dir: Path,
+    trial_name: str = "",
+    venue: str = "",
+    production_ready: bool = False,
+    btc_hedge_weight: float = 0.0,
+    vol_scale: float = 1.0,
+    gross_leverage: float | None = None,
+    net_exposure: float | None = None,
+    research_metrics: dict[str, Any] | None = None,
+    filename: str | None = None,
 ) -> Path:
     """Atomically write compact cross-sectional rankings JSON for an experiment."""
     if market not in _VALID_MARKETS:
         raise ValueError(f"market must be one of {sorted(_VALID_MARKETS)}, got {market!r}")
+    computed_gross = (
+        sum(abs(float(r.get("target_weight", 0.0))) for r in rankings_rows)
+        if gross_leverage is None
+        else float(gross_leverage)
+    )
+    computed_net = (
+        sum(float(r.get("target_weight", 0.0)) for r in rankings_rows)
+        if net_exposure is None
+        else float(net_exposure)
+    )
     payload = {
         "schema_version": 2,
         "exp_id": exp_id,
         "market": market,
         "as_of_utc": as_of_utc,
+        "production_ready": bool(production_ready),
+        "trial_name": str(trial_name),
+        "venue": str(venue),
+        "btc_hedge_weight": round(float(btc_hedge_weight), 6),
+        "vol_scale": round(float(vol_scale), 6),
+        "gross_leverage": round(computed_gross, 6),
+        "net_exposure": round(computed_net, 6),
+        "research_metrics": dict(research_metrics or {}),
         "rankings": rankings_rows,
     }
-    return _atomic_write_json(Path(out_dir) / f"rankings_{exp_id}.json", payload)
+    return _atomic_write_json(Path(out_dir) / (filename or f"rankings_{exp_id}.json"), payload)

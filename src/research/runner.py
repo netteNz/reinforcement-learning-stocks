@@ -242,27 +242,151 @@ def evaluate_config(
     return row, scored_panel
 
 
+def _config_trial_name(cfg: ExperimentConfig) -> str:
+    return str(cfg.params.get("name", ""))
+
+
+def _row_trial_name(row: dict[str, Any]) -> str:
+    raw = row.get("params_json", "{}")
+    if isinstance(raw, dict):
+        return str(raw.get("name", ""))
+    try:
+        parsed = json.loads(str(raw))
+        if isinstance(parsed, dict):
+            return str(parsed.get("name", ""))
+    except (ValueError, TypeError):
+        pass
+    return ""
+
+
+def _compute_realized_btc_beta(
+    weights_df: pd.DataFrame,
+    panel: pd.DataFrame,
+    benchmark_symbol: str = "BTC-USD",
+) -> float | None:
+    """Compute realized portfolio beta vs benchmark_symbol using aligned realized returns."""
+    if weights_df.empty or panel.empty or "port_net_ret" not in weights_df.columns:
+        return None
+    port = (
+        weights_df.dropna(subset=["port_net_ret"])
+        .drop_duplicates(subset=["timestamp"], keep="last")[["timestamp", "port_net_ret"]]
+        .copy()
+    )
+    if len(port) < 10:
+        return None
+    bench = panel.loc[panel["symbol"] == benchmark_symbol, ["timestamp", "fwd_return"]].dropna()
+    if bench.empty:
+        return None
+    bench = bench.drop_duplicates(subset=["timestamp"], keep="last").rename(
+        columns={"fwd_return": "bench_ret"}
+    )
+    port["timestamp"] = pd.to_datetime(port["timestamp"], utc=True)
+    bench["timestamp"] = pd.to_datetime(bench["timestamp"], utc=True)
+    aligned = port.merge(bench, on="timestamp", how="inner").dropna()
+    if len(aligned) < 10:
+        return None
+    rp = aligned["port_net_ret"].to_numpy(dtype=np.float64)
+    rb = aligned["bench_ret"].to_numpy(dtype=np.float64)
+    var_b = float(np.var(rb, ddof=1))
+    if var_b <= 1e-12:
+        return None
+    cov_pb = float(np.cov(rp, rb, ddof=1)[0, 1])
+    beta = cov_pb / var_b
+    return beta if np.isfinite(beta) else None
+
+
 def _export_panel_to_dashboard(
     *,
     scored_panel: pd.DataFrame,
     metrics_row: dict[str, Any],
+    config: ExperimentConfig,
     out_dir: Path,
-    top_frac: float,
+    venue: str = "",
 ) -> None:
     if scored_panel.empty:
         return
 
-    ranked = scored_panel.copy()
-    ranked["rank_pct"] = ranked.groupby("timestamp")["score"].rank(pct=True)
-    long_cutoff = 1.0 - top_frac
+    unlock_holdout = bool(metrics_row.get("holdout_unlocked", False))
+    if not unlock_holdout:
+        export_panel = scored_panel.loc[~scored_panel["is_holdout"]].copy()
+        cutoff = pd.Timestamp(config.holdout_start, tz="UTC")
+        ts_check = pd.to_datetime(export_panel["timestamp"], utc=True)
+        if (ts_check >= cutoff).any():
+            raise ValueError(
+                f"Holdout leakage blocked: export_panel has rows >= {config.holdout_start} "
+                "while holdout_unlocked is False"
+            )
+    else:
+        export_panel = scored_panel.copy()
 
-    research_metrics = {
+    if export_panel.empty:
+        return
+
+    export_panel["timestamp"] = pd.to_datetime(export_panel["timestamp"], utc=True)
+    ppy = float(
+        metrics_row.get(
+            "periods_per_year",
+            _periods_per_year(config.interval, config.market, config.rebalance_step),
+        )
+    )
+    rebal_panel = _subsample_rebalance_dates(export_panel, config.rebalance_step)
+    _, weights_df = long_short_bucket_metrics(
+        rebal_panel,
+        top_frac=config.top_frac,
+        fee_bps=config.fee_bps,
+        spread_bps=config.spread_bps,
+        long_only=config.long_only,
+        periods_per_year=ppy,
+        vol_col=config.inverse_vol_col,
+        long_block_col=config.long_block_col,
+        tranche_days=config.tranche_days,
+        target_vol_ann=config.target_vol_ann,
+        beta_col=config.beta_col,
+        beta_hedge_symbol=config.beta_hedge_symbol,
+        beta_hedge_cap=config.beta_hedge_cap,
+        return_weights=True,
+    )
+
+    ranked = export_panel.copy()
+    ranked["rank_pct"] = ranked.groupby("timestamp")["score"].rank(pct=True)
+
+    w_merge = weights_df[["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale"]].copy()
+    w_merge["timestamp"] = pd.to_datetime(w_merge["timestamp"], utc=True)
+    ranked = ranked.merge(w_merge, on=["timestamp", "symbol"], how="left")
+    if config.rebalance_step > 1:
+        ranked = ranked.sort_values(["symbol", "timestamp"], kind="mergesort")
+        ffill_cols = ["target_weight", "btc_hedge_weight", "vol_scale"]
+        ranked[ffill_cols] = ranked.groupby("symbol", sort=False)[ffill_cols].ffill(
+            limit=config.rebalance_step - 1
+        )
+    ranked["target_weight"] = ranked["target_weight"].fillna(0.0).astype(float)
+    ranked["btc_hedge_weight"] = ranked["btc_hedge_weight"].fillna(0.0).astype(float)
+    ranked["vol_scale"] = ranked["vol_scale"].fillna(1.0).astype(float)
+
+    bench_sym = config.beta_hedge_symbol or "BTC-USD"
+    btc_beta = (
+        _compute_realized_btc_beta(weights_df, export_panel, benchmark_symbol=bench_sym)
+        if config.market == "crypto"
+        else None
+    )
+    resolved_venue = venue or ("binance_perp" if config.market == "crypto" else "us_equities")
+    trial_name = _row_trial_name(metrics_row) or _config_trial_name(config)
+
+    research_metrics: dict[str, Any] = {
+        "trial_name": trial_name,
+        "venue": resolved_venue,
         "mean_ic": round(float(metrics_row["mean_ic"]), 6),
         "ic_ir": round(float(metrics_row["ic_ir"]), 4),
+        "gross_sharpe": round(float(metrics_row.get("gross_sharpe", 0.0)), 4),
         "net_sharpe": round(float(metrics_row["net_sharpe"]), 4),
+        "max_drawdown": round(float(metrics_row.get("max_drawdown", 0.0)), 4),
+        "cum_return_net": round(float(metrics_row.get("cum_return_net", 0.0)), 4),
+        "avg_turnover": round(float(metrics_row.get("avg_turnover", 0.0)), 4),
+        "btc_beta": round(float(btc_beta), 4) if btc_beta is not None else None,
         "dsr": round(float(metrics_row["dsr_single_trial"]), 4),
+        "n_periods": int(metrics_row.get("n_periods", 0)),
         "holdout_start": metrics_row["holdout_start"],
-        "holdout_unlocked": bool(metrics_row["holdout_unlocked"]),
+        "holdout_unlocked": unlock_holdout,
     }
 
     for sym, grp in ranked.groupby("symbol", sort=True):
@@ -272,16 +396,25 @@ def _export_panel_to_dashboard(
             ts_unix = int(pd.Timestamp(rec.timestamp).timestamp())
             rank_pct = float(rec.rank_pct) if np.isfinite(rec.rank_pct) else 0.5
             score = float(rec.score) if np.isfinite(rec.score) else 0.0
-            action = 1 if rank_pct >= long_cutoff else 0
+            tw = float(rec.target_weight)
+            hw = float(rec.btc_hedge_weight)
+            action = 1 if tw > 1e-6 else (-1 if tw < -1e-6 else 0)
+            if rec.is_holdout:
+                reason = "holdout"
+            elif config.beta_hedge_symbol and str(sym) == config.beta_hedge_symbol and abs(hw) > 1e-6:
+                reason = "beta_hedge_overlay"
+            else:
+                reason = "walk_forward_oos"
             sigs.append(
                 {
                     "date": ts_unix,
                     "price": float(rec.close),
                     "action": action,
+                    "target_weight": round(tw, 6),
                     "confidence": round(min(max(rank_pct, 0.0), 1.0), 4),
                     "signal_score": round(score, 6),
                     "rank_pct": round(rank_pct, 4),
-                    "reason": "holdout" if rec.is_holdout else "walk_forward_oos",
+                    "reason": reason,
                 }
             )
         payload = build_signal_export_v2(
@@ -296,23 +429,48 @@ def _export_panel_to_dashboard(
         write_signal_export_v2(payload, out_dir)
 
     latest_ts = ranked["timestamp"].max()
-    latest_rows = (
-        ranked.loc[ranked["timestamp"] == latest_ts]
-        .sort_values("score", ascending=False)
-        [["symbol", "score", "rank_pct", "close"]]
-        .assign(
-            score=lambda d: d["score"].round(6),
-            rank_pct=lambda d: d["rank_pct"].round(4),
-            close=lambda d: d["close"].round(6),
-        )
-        .to_dict(orient="records")
+    latest_slice = ranked.loc[ranked["timestamp"] == latest_ts].sort_values(
+        ["target_weight", "score"], ascending=[False, False]
     )
+    latest_hedge_w = float(latest_slice["btc_hedge_weight"].iloc[0]) if not latest_slice.empty else 0.0
+    latest_vol_scale = float(latest_slice["vol_scale"].iloc[0]) if not latest_slice.empty else 1.0
+    latest_rows: list[dict[str, Any]] = []
+    for rec in latest_slice.itertuples(index=False):
+        tw = float(rec.target_weight)
+        hw = float(rec.btc_hedge_weight)
+        action = 1 if tw > 1e-6 else (-1 if tw < -1e-6 else 0)
+        if config.beta_hedge_symbol and str(rec.symbol) == config.beta_hedge_symbol and abs(hw) > 1e-6 and abs(tw - hw) < 1e-5:
+            side = "HEDGE"
+        elif action > 0:
+            side = "LONG"
+        elif action < 0:
+            side = "SHORT"
+        else:
+            side = "FLAT"
+        latest_rows.append(
+            {
+                "symbol": str(rec.symbol),
+                "score": round(float(rec.score), 6) if np.isfinite(rec.score) else 0.0,
+                "rank_pct": round(float(rec.rank_pct), 4) if np.isfinite(rec.rank_pct) else 0.5,
+                "close": round(float(rec.close), 6),
+                "target_weight": round(tw, 6),
+                "action": action,
+                "side": side,
+            }
+        )
+
     write_rankings_export(
         exp_id=str(metrics_row["exp_id"]),
         market=str(metrics_row["market"]),
         as_of_utc=pd.Timestamp(latest_ts).strftime("%Y-%m-%dT%H:%M:%SZ"),
         rankings_rows=latest_rows,
         out_dir=out_dir,
+        trial_name=trial_name,
+        venue=resolved_venue,
+        production_ready=False,
+        btc_hedge_weight=latest_hedge_w,
+        vol_scale=latest_vol_scale,
+        research_metrics=research_metrics,
     )
 
 
@@ -324,6 +482,42 @@ def _atomic_write_csv(path: Path, df: pd.DataFrame) -> Path:
     return path
 
 
+def _select_export_candidate(
+    candidates: list[tuple[ExperimentConfig, dict[str, Any], pd.DataFrame]],
+    *,
+    explicit_trial: str | None = None,
+    default_trial: str | None = None,
+) -> tuple[ExperimentConfig, dict[str, Any], pd.DataFrame]:
+    """Select trial to export: explicit name -> spec default -> gate-passing best Sharpe."""
+    if not candidates:
+        raise ValueError("No evaluated candidates available for dashboard export")
+
+    if explicit_trial:
+        for item in candidates:
+            if _config_trial_name(item[0]) == explicit_trial:
+                return item
+        available = sorted({_config_trial_name(c[0]) for c in candidates})
+        raise ValueError(
+            f"Requested --export-trial {explicit_trial!r} not found in assigned shard; "
+            f"available: {available}"
+        )
+
+    if default_trial:
+        for item in candidates:
+            if _config_trial_name(item[0]) == default_trial:
+                return item
+
+    def _rank_key(item: tuple[ExperimentConfig, dict[str, Any], pd.DataFrame]) -> tuple[bool, bool, float]:
+        row = item[1]
+        net_sr = float(row.get("net_sharpe", float("-inf")))
+        max_dd = float(row.get("max_drawdown", -1.0))
+        passes_dd = max_dd > -0.35
+        passes_dd_and_sr = passes_dd and (net_sr > 1.50)
+        return (passes_dd_and_sr, passes_dd, net_sr)
+
+    return max(candidates, key=_rank_key)
+
+
 def run_worker(
     spec: ExperimentSpec,
     exp_dir: Path,
@@ -333,6 +527,7 @@ def run_worker(
     smoke: bool = False,
     unlock_holdout: bool = False,
     export_dashboard_dir: Path | None = None,
+    export_trial: str | None = None,
 ) -> Path:
     """Execute one worker shard and atomically write shards/worker_<id>.csv."""
     configs = spec.default_configs(smoke=smoke)
@@ -341,28 +536,30 @@ def run_worker(
         raise ValueError(f"Worker {worker_id}/{num_workers} received 0 configs")
 
     rows: list[dict[str, Any]] = []
-    best_row: dict[str, Any] | None = None
-    best_panel: pd.DataFrame | None = None
-    best_sharpe = float("-inf")
+    candidates: list[tuple[ExperimentConfig, dict[str, Any], pd.DataFrame]] = []
 
     for cfg in assigned:
         row, scored = evaluate_config(spec, cfg, smoke=smoke, unlock_holdout=unlock_holdout)
         rows.append(row)
-        if float(row["net_sharpe"]) > best_sharpe:
-            best_sharpe = float(row["net_sharpe"])
-            best_row = row
-            best_panel = scored
+        if export_dashboard_dir is not None:
+            candidates.append((cfg, row, scored))
 
     shard_df = pd.DataFrame(rows)
     shard_path = Path(exp_dir) / "shards" / f"worker_{worker_id}.csv"
     _atomic_write_csv(shard_path, shard_df)
 
-    if export_dashboard_dir is not None and best_row is not None and best_panel is not None:
+    if export_dashboard_dir is not None and candidates:
+        default_trial = getattr(spec, "default_export_trial", None)
+        exp_cfg, exp_row, exp_panel = _select_export_candidate(
+            candidates,
+            explicit_trial=export_trial,
+            default_trial=str(default_trial) if default_trial else None,
+        )
         _export_panel_to_dashboard(
-            scored_panel=best_panel,
-            metrics_row=best_row,
+            scored_panel=exp_panel,
+            metrics_row=exp_row,
+            config=exp_cfg,
             out_dir=Path(export_dashboard_dir),
-            top_frac=float(best_row["top_frac"]),
         )
     return shard_path
 
