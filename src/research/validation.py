@@ -10,22 +10,52 @@ import pandas as pd
 from scipy import stats
 
 _EULER_GAMMA = 0.5772156649015329
+_VAULT_LABEL_COLS: tuple[str, ...] = ("fwd_return", "realized_return", "fwd_funding_1d")
 
 
 def enforce_holdout_vault(
     panel: pd.DataFrame,
     holdout_start: str,
     unlock_holdout: bool = False,
+    *,
+    label_horizon_bars: int = 0,
+    label_cols: tuple[str, ...] = _VAULT_LABEL_COLS,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Split panel into dev rows (< holdout_start) and locked holdout rows (>= holdout_start).
 
     When unlock_holdout is False (default), the returned holdout DataFrame is empty
     so exploratory code cannot accidentally touch or leak future holdout rows.
+
+    When label_horizon_bars > 0, forward label columns are nulled (NaN) on the trailing
+    `label_horizon_bars` unique UTC timestamps of `dev_df` — and on the trailing
+    `label_horizon_bars` dev rows of any symbol present in holdout (blocking archive-gap
+    straddlers) — without dropping the rows themselves, so rolling feature warm-up into
+    holdout remains contiguous and `len(dev_df) + len(holdout_df) == len(panel)`.
+    Defaults to 0 so direct diagnostic callers (e.g. `cross_venue_check.py`) stay unpurged.
     """
+    if label_horizon_bars < 0:
+        raise ValueError(f"label_horizon_bars must be >= 0, got {label_horizon_bars}")
     ts = pd.to_datetime(panel["timestamp"], utc=True)
     cutoff = pd.Timestamp(holdout_start, tz="UTC")
     dev_mask = ts < cutoff
     dev_df = panel.loc[dev_mask].copy()
+    if label_horizon_bars > 0 and not dev_df.empty:
+        present_labels = [c for c in label_cols if c in dev_df.columns]
+        if present_labels:
+            dev_ts = ts.loc[dev_mask]
+            unique_dev_ts = np.sort(dev_ts.unique())
+            purge_ts = set(unique_dev_ts[-label_horizon_bars:])
+            purge_mask = dev_ts.isin(purge_ts)
+            if "symbol" in dev_df.columns and (~dev_mask).any():
+                holdout_syms = set(panel.loc[~dev_mask, "symbol"].astype(str).unique())
+                in_holdout = dev_df["symbol"].astype(str).isin(holdout_syms)
+                if in_holdout.any():
+                    sym_ts = dev_df.loc[in_holdout].assign(_ts=dev_ts.loc[in_holdout]).sort_values(
+                        ["symbol", "_ts"], kind="mergesort"
+                    )
+                    tail_idx = sym_ts.groupby("symbol", sort=False).tail(label_horizon_bars).index
+                    purge_mask = purge_mask | dev_df.index.isin(tail_idx)
+            dev_df.loc[purge_mask, present_labels] = np.nan
     if not unlock_holdout:
         return dev_df, panel.iloc[0:0].copy()
     holdout_df = panel.loc[~dev_mask].copy()
@@ -164,7 +194,10 @@ def long_short_bucket_metrics(
     beta_col: str | None = None,
     beta_hedge_symbol: str | None = None,
     beta_hedge_cap: float = 0.75,
-) -> dict[str, float]:
+    *,
+    return_weights: bool = False,
+    include_live_bar: bool = False,
+) -> dict[str, float] | tuple[dict[str, float], pd.DataFrame]:
     """Compute gross/net Sharpe, turnover, drawdown, and higher moments for bucket portfolios.
 
     Supports optional:
@@ -173,6 +206,10 @@ def long_short_bucket_metrics(
       - `tranche_days`: overlapping H-day tranche weight averaging (eliminates rebalance-phase luck)
       - `target_vol_ann`: strictly lagged trailing-window portfolio vol-targeting (capped at 1.0x)
       - `beta_col` + `beta_hedge_symbol`: causal ex-ante beta hedge overlay (capped at +/-beta_hedge_cap)
+      - `return_weights`: when True, returns `(metrics_dict, weights_df)` with post-tranche,
+        post-hedge, post-vol-target weights and realized period net returns
+      - `include_live_bar`: when True, emits causal weights on trailing bars whose `target_col`
+        is NaN without updating return/vol-target statistics
 
     Uses full L1 one-way traded notional sum(|w_t - w_{t-1}|) * (fee_bps + spread_bps) / 1e4
     so entry/exit/rebalance costs are modeled conservatively without look-ahead.
@@ -195,6 +232,7 @@ def long_short_bucket_metrics(
     gross_rets: list[float] = []
     net_rets: list[float] = []
     turnovers: list[float] = []
+    weight_records: list[dict[str, object]] = []
     n_missing_fwd_held = 0
     missing_fwd_gross_weight = 0.0
 
@@ -223,8 +261,9 @@ def long_short_bucket_metrics(
         valid = grp[weight_req_cols].replace([np.inf, -np.inf], np.nan).dropna()
         target_series = grp[target_col].astype(float).replace([np.inf, -np.inf], np.nan)
         n = len(valid)
+        priced_valid = int(target_series.loc[valid.index].notna().sum())
         # Fewer than 2 selectable coins have a return (e.g. trailing bars): no period to score.
-        if n < 2 or int(target_series.loc[valid.index].notna().sum()) < 2:
+        if n < 2 or (not include_live_bar and priced_valid < 2):
             continue
 
         ts_utc = pd.Timestamp(ts)
@@ -270,6 +309,7 @@ def long_short_bucket_metrics(
             tranche_weights = raw_weights
 
         # Apply strictly causal ex-ante beta hedge BEFORE vol-targeting, turnover, and P&L.
+        hedge_w = 0.0
         if use_beta and beta_hedge_symbol is not None:
             valid_syms = set(valid["symbol"].astype(str))
             if beta_hedge_symbol in valid_syms:
@@ -291,31 +331,56 @@ def long_short_bucket_metrics(
         else:
             scale = 1.0
 
+        scaled_hedge_w = float(hedge_w * scale)
         final_weights = {s: w * scale for s, w in tranche_weights.items()}
 
-        all_syms = set(prev_weights) | set(final_weights)
-        turnover = sum(abs(final_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
-        # Use every row on this date, not just `valid`: a coin held from an earlier tranche
-        # may have lost its score today but still moves the portfolio.
-        ret_map = {
-            s: float(r) for s, r in zip(grp["symbol"].astype(str), target_series) if np.isfinite(r)
-        }
-        for s, w in final_weights.items():
-            if abs(w) > 1e-12 and s not in ret_map:
-                n_missing_fwd_held += 1
-                missing_fwd_gross_weight += abs(w)
-        gross_unscaled = sum(w * ret_map.get(s, 0.0) for s, w in tranche_weights.items())
-        gross = gross_unscaled * scale
-        net = gross - turnover * cost_rate
+        has_realized_ret = priced_valid >= 2
+        if has_realized_ret:
+            all_syms = set(prev_weights) | set(final_weights)
+            turnover = sum(abs(final_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_syms)
+            # Use every row on this date, not just `valid`: a coin held from an earlier tranche
+            # may have lost its score today but still moves the portfolio.
+            ret_map = {
+                s: float(r) for s, r in zip(grp["symbol"].astype(str), target_series) if np.isfinite(r)
+            }
+            for s, w in final_weights.items():
+                if abs(w) > 1e-12 and s not in ret_map:
+                    n_missing_fwd_held += 1
+                    missing_fwd_gross_weight += abs(w)
+            gross_unscaled = sum(w * ret_map.get(s, 0.0) for s, w in tranche_weights.items())
+            gross = gross_unscaled * scale
+            net = gross - turnover * cost_rate
 
-        gross_rets.append(gross)
-        net_rets.append(net)
-        turnovers.append(turnover)
-        unscaled_rets.append(gross_unscaled)
+            gross_rets.append(gross)
+            net_rets.append(net)
+            turnovers.append(turnover)
+            unscaled_rets.append(gross_unscaled)
+            port_net_ret = float(net)
+        else:
+            # Live bar without realized return: expose causal weights without mutating stats.
+            port_net_ret = float("nan")
+
+        if return_weights:
+            emit_syms = sorted(
+                set(valid["symbol"].astype(str))
+                | {s for s, w in final_weights.items() if abs(w) > 1e-12}
+            )
+            for sym in emit_syms:
+                weight_records.append(
+                    {
+                        "timestamp": ts_utc,
+                        "symbol": sym,
+                        "target_weight": float(final_weights.get(sym, 0.0)),
+                        "btc_hedge_weight": scaled_hedge_w,
+                        "vol_scale": float(scale),
+                        "port_net_ret": port_net_ret,
+                    }
+                )
+
         prev_weights = final_weights
 
     if len(net_rets) < 2:
-        return {
+        metrics_dict = {
             "gross_sharpe": 0.0,
             "net_sharpe": 0.0,
             "avg_turnover": float(np.mean(turnovers)) if turnovers else 0.0,
@@ -327,6 +392,13 @@ def long_short_bucket_metrics(
             "n_missing_fwd_held": n_missing_fwd_held,
             "missing_fwd_gross_weight": missing_fwd_gross_weight,
         }
+        if not return_weights:
+            return metrics_dict
+        weights_df = pd.DataFrame(
+            weight_records,
+            columns=["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale", "port_net_ret"],
+        )
+        return metrics_dict, weights_df
 
     g_arr = np.asarray(gross_rets, dtype=np.float64)
     n_arr = np.asarray(net_rets, dtype=np.float64)
@@ -353,7 +425,7 @@ def long_short_bucket_metrics(
     if not np.isfinite(kurt):
         kurt = 3.0
 
-    return {
+    metrics_dict = {
         "gross_sharpe": gross_sharpe,
         "net_sharpe": net_sharpe,
         "avg_turnover": float(np.mean(turnovers)),
@@ -365,6 +437,13 @@ def long_short_bucket_metrics(
         "n_missing_fwd_held": n_missing_fwd_held,
         "missing_fwd_gross_weight": missing_fwd_gross_weight,
     }
+    if not return_weights:
+        return metrics_dict
+    weights_df = pd.DataFrame(
+        weight_records,
+        columns=["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale", "port_net_ret"],
+    )
+    return metrics_dict, weights_df
 
 
 def deflated_sharpe_ratio(

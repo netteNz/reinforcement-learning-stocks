@@ -367,6 +367,107 @@ def test_holdout_rolling_warmup_and_no_fit_leakage() -> None:
     assert row["periods_per_year"] == pytest.approx(365.0 / 3.0)
 
 
+def test_enforce_holdout_vault_boundary_purge_and_straddler() -> None:
+    panel = _make_panel(n_days=20, symbols=["A", "B", "GAP"])
+    dates = np.sort(panel["timestamp"].unique())
+    cutoff = pd.Timestamp(dates[15]).strftime("%Y-%m-%d")
+    panel["realized_return"] = panel["fwd_return"]
+    panel["fwd_funding_1d"] = 0.0003
+    # Remove GAP's last dev bar (dates[14]) so dates[13] is GAP's trailing dev row before holdout.
+    panel = panel.loc[~((panel["symbol"] == "GAP") & (panel["timestamp"] == dates[14]))].reset_index(drop=True)
+
+    # Default label_horizon_bars=0 stays unpurged (preserves diagnostic callers like cross_venue_check.py).
+    raw_dev, _ = enforce_holdout_vault(panel, cutoff)
+    assert raw_dev["fwd_return"].notna().all()
+
+    purged_dev, purged_hold = enforce_holdout_vault(
+        panel, cutoff, unlock_holdout=True, label_horizon_bars=1
+    )
+    assert len(purged_dev) + len(purged_hold) == len(panel)
+    for col in ("fwd_return", "realized_return", "fwd_funding_1d"):
+        # Trailing global dev timestamp (dates[14]) is nulled for A & B.
+        assert purged_dev.loc[purged_dev["timestamp"] == dates[14], col].isna().all()
+        # GAP's archive-gap straddling row (dates[13]) is also nulled because GAP appears in holdout.
+        assert purged_dev.loc[(purged_dev["symbol"] == "GAP") & (purged_dev["timestamp"] == dates[13]), col].isna().all()
+        # Non-straddling symbols on dates[13] remain intact.
+        assert purged_dev.loc[(purged_dev["symbol"] != "GAP") & (purged_dev["timestamp"] == dates[13]), col].notna().all()
+
+
+@pytest.mark.parametrize("horizon", [1, 21])
+def test_evaluate_config_holdout_corruption_does_not_leak_to_dev(horizon: int) -> None:
+    from src.research.runner import evaluate_config
+
+    n_days = 140
+    base_panel = _make_panel(n_days=n_days)
+    dates = np.sort(base_panel["timestamp"].unique())
+    cutoff_idx = 110
+    cutoff = pd.Timestamp(dates[cutoff_idx]).strftime("%Y-%m-%d")
+
+    def _recompute_labels(df: pd.DataFrame) -> pd.DataFrame:
+        out = df.sort_values(["symbol", "timestamp"]).reset_index(drop=True)
+        fut = out.groupby("symbol", sort=False)["close"].shift(-horizon)
+        out["fwd_return"] = (fut / out["close"]) - 1.0
+        out["realized_return"] = out["fwd_return"]
+        return out
+
+    clean = _recompute_labels(base_panel)
+    corrupted = base_panel.copy()
+    corrupted.loc[corrupted["timestamp"] >= pd.Timestamp(cutoff, tz="UTC"), "close"] *= 1000.0
+    corrupted = _recompute_labels(corrupted)
+
+    class BoundarySpec:
+        exp_id = f"boundary_h{horizon}"
+        market = "stocks"
+
+        def __init__(self, df: pd.DataFrame) -> None:
+            self._df = df
+
+        def default_configs(self, smoke: bool = False) -> list[ExperimentConfig]:
+            return [
+                ExperimentConfig(
+                    exp_id=self.exp_id,
+                    market=self.market,
+                    holdout_start=cutoff,
+                    purge_bars=max(2, horizon),
+                    embargo_bars=2,
+                    n_splits=2,
+                    rebalance_step=horizon,
+                    top_frac=0.33,
+                )
+            ]
+
+        def load_panel(self, config: ExperimentConfig, smoke: bool = False) -> pd.DataFrame:
+            return self._df.copy()
+
+        def compute_features(self, panel: pd.DataFrame, config: ExperimentConfig) -> pd.DataFrame:
+            ordered = panel.sort_values(["symbol", "timestamp"])
+            roll = ordered.groupby("symbol", sort=False)["close"].transform(
+                lambda s: s.rolling(5, min_periods=5).mean()
+            )
+            return pd.DataFrame({"score": ordered["score"], "roll5": roll}).reindex(panel.index)
+
+        def fit_predict(
+            self,
+            train_X: pd.DataFrame,
+            train_y: pd.Series,
+            test_X: pd.DataFrame,
+            config: ExperimentConfig,
+        ) -> pd.Series:
+            return test_X["score"].copy()
+
+    cfg = BoundarySpec(clean).default_configs()[0]
+    row_a, scored_a = evaluate_config(BoundarySpec(clean), cfg, unlock_holdout=False)
+    row_b, scored_b = evaluate_config(BoundarySpec(corrupted), cfg, unlock_holdout=False)
+    assert row_a == row_b
+    pd.testing.assert_frame_equal(scored_a, scored_b)
+
+    # Holdout rolling warm-up at the first holdout bar stays non-NaN when unlocked.
+    assert cfg.resolved_label_horizon_bars == horizon
+    row_u, scored_u = evaluate_config(BoundarySpec(clean), cfg, unlock_holdout=True)
+    assert row_u["holdout_n_periods"] >= 0
+    assert scored_u.loc[scored_u["is_holdout"], "score"].notna().all()
+
+
 def test_render_leaderboard_rich_output() -> None:
     from rich.console import Console
 
@@ -416,5 +517,306 @@ def test_render_leaderboard_rich_output() -> None:
     out2 = render_leaderboard(df_unlocked, console=con2)
     assert "UNLOCKED >= 2025-11-01" in out2
     assert "Holdout Vault Results" in out2
+
+
+def test_long_short_bucket_metrics_return_weights_and_live_bar() -> None:
+    panel = _make_panel(n_days=40)
+    base = long_short_bucket_metrics(panel, top_frac=0.33, fee_bps=5.0, spread_bps=5.0)
+    metrics, weights_df = long_short_bucket_metrics(
+        panel,
+        top_frac=0.33,
+        fee_bps=5.0,
+        spread_bps=5.0,
+        return_weights=True,
+    )
+    assert metrics == base
+    assert not weights_df.empty
+    assert set(["timestamp", "symbol", "target_weight", "btc_hedge_weight", "vol_scale", "port_net_ret"]).issubset(
+        weights_df.columns
+    )
+
+    # Verify per-period realized net returns reproduce cum_return_net exactly.
+    port_rets = (
+        weights_df.drop_duplicates(subset=["timestamp"], keep="last")
+        .sort_values("timestamp")["port_net_ret"]
+        .to_numpy(dtype=np.float64)
+    )
+    reproduced_cum = float(np.prod(1.0 + np.clip(port_rets, -0.999, None)) - 1.0)
+    assert reproduced_cum == pytest.approx(base["cum_return_net"], abs=1e-12)
+
+    # Reconstruct gross/turnover from emitted target weights to verify exact accounting.
+    cost_rate = (5.0 + 5.0) / 10_000.0
+    ret_lookup = panel.set_index(["timestamp", "symbol"])["fwd_return"].to_dict()
+    prev_w: dict[str, float] = {}
+    rebuilt_nets: list[float] = []
+    for ts, grp in weights_df.groupby("timestamp", sort=True):
+        cur_w = dict(zip(grp["symbol"].astype(str), grp["target_weight"].astype(float)))
+        syms = set(prev_w) | set(cur_w)
+        turnover = sum(abs(cur_w.get(s, 0.0) - prev_w.get(s, 0.0)) for s in syms)
+        gross = sum(w * float(ret_lookup[(ts, s)]) for s, w in cur_w.items() if abs(w) > 0.0)
+        rebuilt_nets.append(gross - turnover * cost_rate)
+        prev_w = cur_w
+    np.testing.assert_allclose(rebuilt_nets, port_rets, atol=1e-12)
+
+    # Appending a final live bar with NaN fwd_return must emit weights without altering stats.
+    last_ts = panel["timestamp"].max()
+    live_bar = panel.loc[panel["timestamp"] == last_ts].copy()
+    live_bar["timestamp"] = last_ts + pd.Timedelta(days=1)
+    live_bar["fwd_return"] = np.nan
+    with_live = pd.concat([panel, live_bar], ignore_index=True)
+
+    live_metrics, live_weights = long_short_bucket_metrics(
+        with_live,
+        top_frac=0.33,
+        fee_bps=5.0,
+        spread_bps=5.0,
+        return_weights=True,
+        include_live_bar=True,
+    )
+    assert live_metrics == base
+    live_ts = live_bar["timestamp"].iloc[0]
+    live_rows = live_weights.loc[live_weights["timestamp"] == live_ts]
+    assert not live_rows.empty
+    assert live_rows["port_net_ret"].isna().all()
+    assert (live_rows["target_weight"] > 0).any()
+    assert (live_rows["target_weight"] < 0).any()
+
+
+def test_simulate_equity_summary_supports_shorts_mark_to_market() -> None:
+    from src.research.contract import _simulate_equity_summary
+
+    # Short at 100, drop to 80, close -> +20% on 80% notional = +16% return.
+    short_win = [
+        {"price": 100.0, "action": -1},
+        {"price": 90.0, "action": -1},
+        {"price": 80.0, "action": 0},
+    ]
+    res = _simulate_equity_summary(short_win, initial_balance=1000.0)
+    assert res["simulated_return_pct"] == pytest.approx(16.0, abs=0.01)
+    assert res["simulated_final_balance"] == pytest.approx(1160.0, abs=0.01)
+    assert res["simulated_trade_count"] == 2
+    assert res["simulated_max_dd_pct"] == pytest.approx(0.0, abs=0.01)
+
+    # Flat prices on long entry/exit must never inflate equity.
+    flat = [
+        {"price": 100.0, "action": 1},
+        {"price": 100.0, "action": 1},
+        {"price": 100.0, "action": 0},
+    ]
+    res_flat = _simulate_equity_summary(flat, initial_balance=1000.0)
+    assert res_flat["simulated_return_pct"] == pytest.approx(0.0, abs=0.01)
+    assert res_flat["simulated_final_balance"] == pytest.approx(1000.0, abs=0.01)
+
+
+def test_select_export_candidate_prefers_gate_passing_over_dd_breach() -> None:
+    from src.research.runner import _select_export_candidate
+
+    cfg_bad_dd = ExperimentConfig(exp_id="e", market="crypto", holdout_start="2025-11-01", params={"name": "high_sr_bad_dd"})
+    cfg_good = ExperimentConfig(exp_id="e", market="crypto", holdout_start="2025-11-01", params={"name": "gate_passing"})
+    empty_df = pd.DataFrame()
+    candidates = [
+        (cfg_bad_dd, {"net_sharpe": 1.80, "max_drawdown": -0.40}, empty_df),
+        (cfg_good, {"net_sharpe": 1.69, "max_drawdown": -0.22}, empty_df),
+    ]
+    chosen_cfg, _, _ = _select_export_candidate(candidates)
+    assert chosen_cfg.params["name"] == "gate_passing"
+
+    explicit_cfg, _, _ = _select_export_candidate(candidates, explicit_trial="high_sr_bad_dd")
+    assert explicit_cfg.params["name"] == "high_sr_bad_dd"
+
+    with pytest.raises(ValueError, match="not found in assigned shard"):
+        _select_export_candidate(candidates, explicit_trial="missing_trial")
+
+
+def test_export_panel_blocks_holdout_leak_and_writes_3state_actions(tmp_path: Path) -> None:
+    from src.research.runner import _export_panel_to_dashboard
+
+    panel = _make_panel(n_days=40)
+    cutoff = pd.Timestamp(panel["timestamp"].sort_values().unique()[30]).strftime("%Y-%m-%d")
+    panel["is_holdout"] = panel["timestamp"] >= pd.Timestamp(cutoff, tz="UTC")
+    cfg = ExperimentConfig(
+        exp_id="export_guard_test",
+        market="crypto",
+        holdout_start=cutoff,
+        top_frac=0.33,
+        params={"name": "test_trial"},
+    )
+    metrics_row = {
+        "exp_id": cfg.exp_id,
+        "market": cfg.market,
+        "interval": "1d",
+        "holdout_start": cutoff,
+        "holdout_unlocked": False,
+        "mean_ic": 0.05,
+        "ic_ir": 0.4,
+        "gross_sharpe": 1.8,
+        "net_sharpe": 1.6,
+        "max_drawdown": -0.15,
+        "cum_return_net": 0.42,
+        "avg_turnover": 0.25,
+        "dsr_single_trial": 0.97,
+        "n_periods": 30,
+        "periods_per_year": 365.0,
+        "params_json": json.dumps({"name": "test_trial"}),
+    }
+
+    _export_panel_to_dashboard(
+        scored_panel=panel,
+        metrics_row=metrics_row,
+        config=cfg,
+        out_dir=tmp_path,
+    )
+
+    rankings = json.loads((tmp_path / "rankings_export_guard_test.json").read_text(encoding="utf-8"))
+    assert rankings["schema_version"] == 2
+    assert rankings["production_ready"] is False
+    assert rankings["trial_name"] == "test_trial"
+    assert pd.Timestamp(rankings["as_of_utc"]) < pd.Timestamp(cutoff, tz="UTC")
+    sides = {r["side"] for r in rankings["rankings"]}
+    assert "LONG" in sides and "SHORT" in sides
+    assert rankings["research_metrics"]["max_drawdown"] == pytest.approx(-0.15)
+    assert rankings["research_metrics"]["cum_return_net"] == pytest.approx(0.42)
+
+    actions_seen: set[int] = set()
+    for p in tmp_path.glob("*_signals.json"):
+        data = json.loads(p.read_text(encoding="utf-8"))
+        for sig in data["signals"]:
+            actions_seen.add(int(sig["action"]))
+            assert pd.Timestamp(sig["date"], unit="s", tz="UTC") < pd.Timestamp(cutoff, tz="UTC")
+    assert {-1, 1}.issubset(actions_seen)
+
+
+def test_build_signal_export_v2_allows_null_and_rejects_nan(tmp_path: Path) -> None:
+    def _reject_const(token: str) -> None:
+        raise AssertionError(f"Invalid JSON constant emitted: {token}")
+
+    signals = [
+        {
+            "date": 1735776000,
+            "price": 100.0,
+            "action": 1,
+            "target_weight": 0.05,
+            "confidence": None,
+            "signal_score": None,
+            "rank_pct": None,
+            "reason": "tranche_rolloff_ineligible",
+        }
+    ]
+    payload = build_signal_export_v2(
+        symbol="ATOM-USD",
+        interval="1d",
+        exp_id="null_check",
+        market="crypto",
+        signals=signals,
+        research_metrics={"net_sharpe": None, "mean_ic": None, "dsr": None},
+    )
+    assert payload["leaderboard_aggregate"]["avg_sharpe"] is None
+    assert payload["leaderboard_aggregate"]["max_sharpe"] is None
+    assert payload["signals"][0]["signal_score"] is None
+    assert payload["signals"][0]["confidence"] is None
+    assert payload["signals"][0]["rank_pct"] is None
+
+    written = write_signal_export_v2(payload, tmp_path)
+    loaded = json.loads(written.read_text(encoding="utf-8"), parse_constant=_reject_const)
+    assert loaded["leaderboard_aggregate"]["avg_sharpe"] is None
+    assert loaded["signals"][0]["signal_score"] is None
+
+    with pytest.raises(ValueError, match="Non-finite float"):
+        build_signal_export_v2(
+            symbol="ATOM-USD",
+            interval="1d",
+            exp_id="nan_check",
+            market="crypto",
+            signals=[{**signals[0], "signal_score": float("nan")}],
+            research_metrics={"net_sharpe": None},
+        )
+    with pytest.raises(ValueError, match="Non-finite float"):
+        build_signal_export_v2(
+            symbol="ATOM-USD",
+            interval="1d",
+            exp_id="nan_sharpe_check",
+            market="crypto",
+            signals=signals,
+            research_metrics={"net_sharpe": float("nan")},
+        )
+
+
+def test_export_panel_emits_weights_when_last_dev_bar_labels_are_nan(tmp_path: Path) -> None:
+    """PR #12 blanks trailing dev labels; export must still emit nonzero weights without changing metrics."""
+    from src.research.runner import _export_panel_to_dashboard
+
+    def _reject_const(token: str) -> None:
+        raise AssertionError(f"Invalid JSON constant emitted: {token}")
+
+    panel = _make_panel(n_days=40)
+    dates = np.sort(panel["timestamp"].unique())
+    cutoff = pd.Timestamp(dates[30]).strftime("%Y-%m-%d")
+    last_dev_ts = pd.Timestamp(dates[29])
+    panel["is_holdout"] = panel["timestamp"] >= pd.Timestamp(cutoff, tz="UTC")
+    panel["realized_return"] = panel["fwd_return"]
+    dev_clean = panel.loc[~panel["is_holdout"] & (panel["timestamp"] < last_dev_ts)].copy()
+    panel_purged = panel.copy()
+    panel_purged.loc[panel_purged["timestamp"] == last_dev_ts, ["fwd_return", "realized_return"]] = np.nan
+
+    # Backtest metrics (include_live_bar=False) must be identical with or without the purged trailing bar.
+    dev_purged = panel_purged.loc[~panel_purged["is_holdout"]]
+    m_clean = long_short_bucket_metrics(dev_clean, target_col="realized_return", top_frac=0.33)
+    m_purged = long_short_bucket_metrics(dev_purged, target_col="realized_return", top_frac=0.33)
+    assert m_purged == m_clean
+    assert m_purged["n_periods"] == 29
+
+    cfg = ExperimentConfig(
+        exp_id="purged_export_test",
+        market="crypto",
+        holdout_start=cutoff,
+        top_frac=0.33,
+        params={"name": "test_trial"},
+    )
+    metrics_row = {
+        "exp_id": cfg.exp_id,
+        "market": cfg.market,
+        "interval": "1d",
+        "holdout_start": cutoff,
+        "holdout_unlocked": False,
+        "mean_ic": 0.05,
+        "ic_ir": 0.4,
+        "gross_sharpe": m_purged["gross_sharpe"],
+        "net_sharpe": m_purged["net_sharpe"],
+        "max_drawdown": m_purged["max_drawdown"],
+        "cum_return_net": m_purged["cum_return_net"],
+        "avg_turnover": m_purged["avg_turnover"],
+        "dsr_single_trial": 0.97,
+        "n_periods": m_purged["n_periods"],
+        "periods_per_year": 365.0,
+        "params_json": json.dumps({"name": "test_trial"}),
+    }
+
+    _export_panel_to_dashboard(
+        scored_panel=panel_purged,
+        metrics_row=metrics_row,
+        config=cfg,
+        out_dir=tmp_path,
+    )
+
+    rankings = json.loads(
+        (tmp_path / "rankings_purged_export_test.json").read_text(encoding="utf-8"),
+        parse_constant=_reject_const,
+    )
+    assert pd.Timestamp(rankings["as_of_utc"]) == last_dev_ts
+    assert rankings["gross_leverage"] > 0.0
+    active_rows = [r for r in rankings["rankings"] if r["action"] != 0]
+    assert any(r["side"] == "LONG" and r["target_weight"] > 0 for r in active_rows)
+    assert any(r["side"] == "SHORT" and r["target_weight"] < 0 for r in active_rows)
+
+    for r in active_rows:
+        sig_data = json.loads(
+            (tmp_path / f"{r['symbol'].lower()}_signals.json").read_text(encoding="utf-8"),
+            parse_constant=_reject_const,
+        )
+        last_bar = sig_data["signals"][-1]
+        assert pd.Timestamp(last_bar["date"], unit="s", tz="UTC") == last_dev_ts
+        assert last_bar["action"] == r["action"]
+        assert last_bar["target_weight"] == pytest.approx(r["target_weight"])
+
 
 

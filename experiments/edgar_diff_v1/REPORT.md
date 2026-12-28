@@ -78,3 +78,9 @@
 3. **Run Layer 1 Lexical FIRST (`--skip-finbert --skip-llm`)** — `~40 min` SEC fetch at `<= 8 req/s` + `< 1 min` CPU. Only spend `3090 Ti` hours on `llm_risk_delta` if Layer 1 clears breadth→Sharpe conversion on 500+ tickers.
 4. **Prune dead layers:** drop `ProsusAI/finbert` and `10-K`/`10-Q` `llm_guidance_tone` (switch guidance extraction to `8-K` Item 2.02 if pursued separately).
 5. **Keep holdout `>= 2025-11-01` locked** until `edgar_diff_v2` clears dev gates (`SR > 1.50` / `DSR > 0.95` or pre-registered relaxed equity-LS gate).
+
+---
+
+## 6. Addendum: Vault Boundary Purge (2026-12-28)
+
+`evaluate_config` now nulls forward labels on the trailing `21` dev trading days (October 2025) whose 21-bar forward return crossed `2025-11-01` (`leaderboard.csv` untouched). Rescoring `lexical_only` on dev (`n_periods: 68 -> 67`): `Mean IC` `+0.0438 -> +0.0405`, `IC-IR` `+0.225 -> +0.209`, `Net SR` `+0.0506 -> -0.0186`, `Max DD` `-20.4%` (`1/3` gates; pilot `NO-GO` verdict unchanged).

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -44,6 +45,7 @@ class ExperimentConfig:
     beta_col: str | None = None
     beta_hedge_symbol: str | None = None
     beta_hedge_cap: float = 0.75
+    label_horizon_bars: int | None = None
     params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -65,8 +67,21 @@ class ExperimentConfig:
             raise ValueError(f"target_vol_ann must be > 0 when set, got {self.target_vol_ann}")
         if self.beta_hedge_cap < 0.0:
             raise ValueError(f"beta_hedge_cap must be >= 0, got {self.beta_hedge_cap}")
+        if self.label_horizon_bars is not None and self.label_horizon_bars < 1:
+            raise ValueError(
+                f"label_horizon_bars must be >= 1 when set, got {self.label_horizon_bars}"
+            )
         # Validate ISO date eagerly so vault splits never fail mid-run.
         pd.Timestamp(self.holdout_start, tz="UTC")
+
+    @property
+    def resolved_label_horizon_bars(self) -> int:
+        """Number of trailing dev bars whose forward label window can touch holdout_start."""
+        if self.label_horizon_bars is not None:
+            return int(self.label_horizon_bars)
+        if "horizon_days" in self.params:
+            return max(int(self.params["horizon_days"]), 1)
+        return max(int(self.rebalance_step), 1)
 
 
 @runtime_checkable
@@ -110,7 +125,7 @@ def _validate_symbol(symbol: str) -> str:
 def _simulate_equity_summary(
     signals: list[dict[str, Any]], initial_balance: float = 1000.0
 ) -> dict[str, Any]:
-    """Compute lightweight simulated long/flat stats for v1 dashboard panel parity."""
+    """Compute lightweight simulated long/short/flat mark-to-market stats for v1 panel parity."""
     if not signals:
         return {
             "simulated_return_pct": 0.0,
@@ -120,6 +135,7 @@ def _simulate_equity_summary(
         }
 
     balance = initial_balance
+    pos_dir = 0
     shares = 0.0
     entry_price = 0.0
     trade_count = 0
@@ -131,23 +147,25 @@ def _simulate_equity_summary(
         if price <= 0.0:
             continue
         action = int(sig["action"])
-        if action == 1 and shares == 0.0:
+        if pos_dir != 0 and action != pos_dir:
+            balance += pos_dir * shares * (price - entry_price)
+            shares = 0.0
+            pos_dir = 0
+            trade_count += 1
+        if pos_dir == 0 and action in (1, -1) and balance > 0.0:
             shares = (balance * 0.8) / price
             entry_price = price
-            trade_count += 1
-        elif action == 0 and shares > 0.0:
-            balance = balance - (shares * entry_price) + (shares * price)
-            shares = 0.0
+            pos_dir = action
             trade_count += 1
 
-        current = balance + (shares * price) if shares > 0.0 else balance
+        current = balance + pos_dir * shares * (price - entry_price) if pos_dir != 0 else balance
         peak = max(peak, current)
         if peak > 0.0:
             max_dd = max(max_dd, (peak - current) / peak * 100.0)
 
-    if shares > 0.0:
+    if pos_dir != 0:
         final_price = float(signals[-1]["price"])
-        balance = balance - (shares * entry_price) + (shares * final_price)
+        balance += pos_dir * shares * (final_price - entry_price)
 
     ret_pct = (balance - initial_balance) / initial_balance * 100.0
     return {
@@ -158,11 +176,21 @@ def _simulate_equity_summary(
     }
 
 
+def _opt_float(val: Any, ndigits: int | None = None) -> float | None:
+    """Convert an optional numeric value to a finite float or None (never NaN/Inf)."""
+    if val is None:
+        return None
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"Non-finite float {val!r} is not valid JSON; pass None instead")
+    return round(f, ndigits) if ndigits is not None else f
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+        json.dump(payload, f, indent=2, allow_nan=False)
     os.replace(tmp_path, path)
     return path
 
@@ -186,19 +214,31 @@ def build_signal_export_v2(
     if market not in _VALID_MARKETS:
         raise ValueError(f"market must be one of {sorted(_VALID_MARKETS)}, got {market!r}")
 
-    net_sharpe = float(research_metrics.get("net_sharpe", 0.0))
-    normalized_signals = [
-        {
-            "date": int(s["date"]),
-            "price": float(s["price"]),
-            "action": int(s["action"]),
-            "confidence": float(s["confidence"]),
-            "signal_score": float(s.get("signal_score", 0.0)),
-            "rank_pct": float(s["rank_pct"]) if s.get("rank_pct") is not None else None,
-            "reason": str(s.get("reason", "")),
-        }
-        for s in signals
-    ]
+    raw_net = research_metrics.get("net_sharpe")
+    net_sharpe = _opt_float(raw_net)
+    eff_avg = _opt_float(avg_sharpe, 4) if avg_sharpe is not None else _opt_float(net_sharpe, 4)
+    eff_max = _opt_float(max_sharpe, 4) if max_sharpe is not None else _opt_float(net_sharpe, 4)
+    normalized_signals: list[dict[str, Any]] = []
+    for s in signals:
+        action = int(s["action"])
+        if action not in (-1, 0, 1):
+            raise ValueError(f"Invalid signal action {action!r} for {clean_symbol}; expected -1, 0, or 1")
+        price_val = _opt_float(s["price"])
+        if price_val is None:
+            raise ValueError(f"Signal price cannot be None for {clean_symbol}")
+        tw_val = _opt_float(s.get("target_weight", 0.0), 6)
+        normalized_signals.append(
+            {
+                "date": int(s["date"]),
+                "price": price_val,
+                "action": action,
+                "target_weight": tw_val if tw_val is not None else 0.0,
+                "confidence": _opt_float(s.get("confidence")),
+                "signal_score": _opt_float(s.get("signal_score")),
+                "rank_pct": _opt_float(s.get("rank_pct")),
+                "reason": str(s.get("reason", "")),
+            }
+        )
 
     return {
         # v1 keys consumed by trading-dashboard today
@@ -209,8 +249,8 @@ def build_signal_export_v2(
         "ensemble_metrics": _simulate_equity_summary(normalized_signals),
         "leaderboard_aggregate": {
             "model_count": int(leaderboard_model_count if leaderboard_model_count is not None else model_count),
-            "avg_sharpe": round(float(avg_sharpe if avg_sharpe is not None else net_sharpe), 4),
-            "max_sharpe": round(float(max_sharpe if max_sharpe is not None else net_sharpe), 4),
+            "avg_sharpe": eff_avg,
+            "max_sharpe": eff_max,
         },
         "signals": normalized_signals,
         # Additive v2 keys for cross-experiment alignment and safety gating
@@ -235,15 +275,48 @@ def write_rankings_export(
     as_of_utc: str,
     rankings_rows: list[dict[str, Any]],
     out_dir: Path,
+    trial_name: str = "",
+    venue: str = "",
+    production_ready: bool = False,
+    btc_hedge_weight: float = 0.0,
+    vol_scale: float = 1.0,
+    gross_leverage: float | None = None,
+    net_exposure: float | None = None,
+    research_metrics: dict[str, Any] | None = None,
+    filename: str | None = None,
+    rule_version: str | None = None,
+    eligibility_verified: bool | None = None,
 ) -> Path:
     """Atomically write compact cross-sectional rankings JSON for an experiment."""
     if market not in _VALID_MARKETS:
         raise ValueError(f"market must be one of {sorted(_VALID_MARKETS)}, got {market!r}")
-    payload = {
+    computed_gross = (
+        sum(abs(float(r.get("target_weight", 0.0))) for r in rankings_rows)
+        if gross_leverage is None
+        else float(gross_leverage)
+    )
+    computed_net = (
+        sum(float(r.get("target_weight", 0.0)) for r in rankings_rows)
+        if net_exposure is None
+        else float(net_exposure)
+    )
+    payload: dict[str, Any] = {
         "schema_version": 2,
         "exp_id": exp_id,
         "market": market,
         "as_of_utc": as_of_utc,
+        "production_ready": bool(production_ready),
+        "trial_name": str(trial_name),
+        "venue": str(venue),
+        "btc_hedge_weight": round(float(btc_hedge_weight), 6),
+        "vol_scale": round(float(vol_scale), 6),
+        "gross_leverage": round(computed_gross, 6),
+        "net_exposure": round(computed_net, 6),
+        "research_metrics": dict(research_metrics or {}),
         "rankings": rankings_rows,
     }
-    return _atomic_write_json(Path(out_dir) / f"rankings_{exp_id}.json", payload)
+    if rule_version is not None:
+        payload["rule_version"] = str(rule_version)
+    if eligibility_verified is not None:
+        payload["eligibility_verified"] = bool(eligibility_verified)
+    return _atomic_write_json(Path(out_dir) / (filename or f"rankings_{exp_id}.json"), payload)
