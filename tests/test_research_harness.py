@@ -120,6 +120,84 @@ def test_long_short_bucket_metrics_applies_cost_drag() -> None:
     assert high_cost["net_sharpe"] < low_cost["net_sharpe"]
 
 
+def _tiny_panel(days: list[dict[str, tuple[float, float]]]) -> pd.DataFrame:
+    """Build a panel from one {symbol: (score, fwd_return)} mapping per consecutive day."""
+    dates = pd.date_range("2025-01-01", periods=len(days), tz="UTC")
+    return pd.DataFrame(
+        [
+            {"timestamp": dt, "symbol": sym, "score": score, "fwd_return": ret}
+            for dt, day in zip(dates, days)
+            for sym, (score, ret) in day.items()
+        ]
+    )
+
+
+@pytest.mark.parametrize("missing", [np.nan, np.inf])
+def test_missing_forward_return_does_not_change_selection(missing: float) -> None:
+    # A is the top-ranked long. Its unknown return must not promote B (+10%) into the bucket.
+    day_ok = {"A": (4.0, 0.02), "B": (3.0, 0.10), "C": (2.0, 0.0), "D": (1.0, 0.01)}
+    day_gap = {**day_ok, "A": (4.0, missing)}
+    out = long_short_bucket_metrics(
+        _tiny_panel([day_ok, day_gap]), top_frac=0.25, fee_bps=100.0, spread_bps=0.0
+    )
+    # Day 1: +2% long A, -1% short D, 2.0 turnover at 1%. Day 2: A books 0, same weights held.
+    assert out["cum_return_net"] == pytest.approx((1 + 0.02 - 0.01 - 0.02) * (1 - 0.01) - 1)
+    assert out["avg_turnover"] == pytest.approx(1.0)
+    assert out["n_missing_fwd_held"] == 1
+    assert out["missing_fwd_gross_weight"] == pytest.approx(1.0)
+
+
+def test_missing_forward_return_still_pays_turnover() -> None:
+    day1 = {"A": (1.0, 0.0), "B": (4.0, 0.0), "C": (3.0, 0.0), "D": (0.0, 0.0)}
+    day2 = {"A": (5.0, np.nan), "B": (4.0, 0.0), "C": (3.0, 0.0), "D": (0.0, 0.0)}
+    out = long_short_bucket_metrics(
+        _tiny_panel([day1, day2]), top_frac=0.25, fee_bps=100.0, spread_bps=0.0
+    )
+    # Entry trades 2.0; rotating the long from B into the unpriced A trades another 2.0.
+    assert out["avg_turnover"] == pytest.approx(2.0)
+    assert out["cum_return_net"] == pytest.approx(0.98**2 - 1)
+
+
+def test_tranche_held_coin_that_loses_its_score_books_real_return() -> None:
+    day1 = {"A": (4.0, 0.0), "B": (3.0, 0.0), "C": (2.0, 0.0), "D": (1.0, 0.0)}
+    day2 = {"A": (np.nan, -0.40), "B": (3.0, 0.0), "C": (2.0, 0.0), "D": (1.0, 0.0)}
+    out = long_short_bucket_metrics(
+        _tiny_panel([day1, day2]), top_frac=0.25, fee_bps=0.0, spread_bps=0.0, tranche_days=2
+    )
+    # Half of day 1's A tranche is still held on day 2 and takes the -40% move.
+    assert out["cum_return_net"] == pytest.approx(-0.20)
+    assert out["n_missing_fwd_held"] == 0
+
+
+def test_dates_without_any_forward_return_are_skipped() -> None:
+    panel = _make_panel(n_days=20)
+    last = panel["timestamp"].max()
+    trimmed = panel.loc[panel["timestamp"] < last]
+    panel.loc[panel["timestamp"] == last, "fwd_return"] = np.nan
+    assert long_short_bucket_metrics(panel) == long_short_bucket_metrics(trimmed)
+
+
+def test_date_with_a_single_priced_coin_is_not_scored() -> None:
+    panel = _make_panel(n_days=20)
+    last = panel["timestamp"].max()
+    trimmed = panel.loc[panel["timestamp"] < last]
+    panel.loc[(panel["timestamp"] == last) & (panel["symbol"] != "AMD"), "fwd_return"] = np.nan
+    assert long_short_bucket_metrics(panel) == long_short_bucket_metrics(trimmed)
+
+
+def test_beta_hedge_counts_held_coin_that_lost_its_score() -> None:
+    day1 = {"A": (4.0, 0.0), "BTC-USD": (3.0, 0.0), "C": (2.0, 0.0), "D": (1.0, 0.0)}
+    day2 = {"A": (np.nan, 0.0), "BTC-USD": (3.0, 0.10), "C": (2.0, 0.0), "D": (1.0, 0.0)}
+    panel = _tiny_panel([day1, day2])
+    panel["beta"] = panel["symbol"].map({"A": 1.0, "BTC-USD": 1.0, "C": 0.0, "D": 0.0})
+    out = long_short_bucket_metrics(
+        panel, top_frac=0.34, fee_bps=0.0, spread_bps=0.0, tranche_days=2,
+        beta_col="beta", beta_hedge_symbol="BTC-USD", beta_hedge_cap=2.0,
+    )
+    # Day 2 holds 0.5 A + 0.5 BTC (beta 1.0), so a -1.0 BTC hedge leaves -0.5 BTC on a +10% day.
+    assert out["cum_return_net"] == pytest.approx(-0.05)
+
+
 def test_deflated_sharpe_ratio_penalizes_multiple_trials() -> None:
     d1 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=1)
     d10 = deflated_sharpe_ratio(sharpe=0.15, n_obs=252, n_trials=10)
