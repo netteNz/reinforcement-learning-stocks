@@ -99,8 +99,8 @@ Recommended GPU assignment:
 | `hyperliquid_carry_v1` | **Merged** (`PR #8` `d6c34c7`) | HL-native pre-registered signal **FAIL** (`-0.488` Net SR). Post-hoc Cross-Venue Oracle (`data.binance.vision` → Hyperliquid) corrected from un-gated `+2.144` to **`+1.318` Net SR @ `10 bp` RT** (`+1.063` @ `19 bp` RT, `-14.4%` Max DD) after HL `$1M` 30d ADV / 30-bar rule — below `1.5` gate; paper-tracking only. **Delay caveat:** these figures trade at the UTC close, but Binance Vision published each of the last 5 days' files 8-11h later. Trading 1 day late gives `+1.066` @ `10 bp` / `+0.814` @ `19 bp` (`-23.6%` Max DD @ `10 bp`). |
 | `live_carry_snapshot.py` | **Merged** (`PR #9` `09eee03`) | v2 weight export contract + `scripts/live_carry_snapshot.py`: Hyperliquid 30d `$1M`/30-bar rule, strict JSON `null`s, `rule_version` paper log, honest cross-venue `research_metrics`. **Fails closed:** a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written |
 | **Phase 4A** | **Queued (Local RTX 5070 Ti)** | Patch `experiments/crypto_carry_v1/fetch_data.py` for true `4h` bucketing + GPU `xgboost` ranker (`device="cuda"`, `rank:pairwise`/`rank:ndcg`) |
-| **Phase 4B** | **Queued (Local CPU)** | `edgar_diff_v2` lexical-only breadth (`100–150` mid/small-caps, `max_stale_days=130`, `--skip-finbert --skip-llm`) |
-| **Phase 4C** | **Queued (`3990X` + `3090 Ti`)** | `500+` stocks × Gemma-4 LLM scoring (`llm_risk_delta` if Layer 1 clears breadth→Sharpe conversion) |
+| **Phase 4B** (`edgar_diff_v2`) | **Done — EDGAR track CLOSED** | 150 small/mid caps, 9 EDGAR trials in total: primary `fulltext_yoy` `Mean IC +0.0036` (`t +0.38`), `Net SR -0.029`, `DSR(9) 0.056`; the pilot's IC did not replicate |
+| **Phase 4C** | **Skipped** | Conditional on 4B, which failed its pre-registered rule |
 
 ---
 

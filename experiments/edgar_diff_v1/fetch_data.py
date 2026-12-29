@@ -33,6 +33,7 @@ from rich.progress import (
     SpinnerColumn,
     TextColumn,
     TimeElapsedColumn,
+    TimeRemainingColumn,
 )
 
 from experiments.edgar_diff_v1.universe import SECTOR_MAP, get_universe
@@ -703,6 +704,7 @@ def run_fetch(
             BarColumn(),
             MofNCompleteColumn(),
             TimeElapsedColumn(),
+            TimeRemainingColumn(),
             console=console,
             disable=not console.is_terminal,
         ) as progress:

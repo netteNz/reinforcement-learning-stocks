@@ -27,13 +27,14 @@ python -m pip install -r requirements.txt -r requirements-research.txt
 | Track / Item | Status | Summary |
 |---|---|---|
 | `crypto_carry_v2` (Track 1) | **Holdout Passed** (`PR #4`, re-checked `PR #11`/`#12`) | `carry_taker_t3_vt15` printed `+1.595` net Sharpe (`-12.2%` max DD) on the untouched 394-day holdout (`BTC -47.9%`, caveat: `-0.151` beta). After PR #11/#12 fixes: dev best-known `+1.543` (`3/3`), **fragile** — `+1.463` under `+50%` terminal stress **fails the `1.5` Sharpe gate (`2/3`)**. |
-| `edgar_diff_v1` (Track 2) | **Merged — NO-GO at 25 stocks** (`PR #6`) | 25-stock 3-layer pilot (`672` scored diffs, holdout locked). `lexical_only`: `Mean IC +0.0405`, `Net SR -0.019`, `1/3` gates. FinBERT/LLM degraded Sharpe. Scale breadth (`edgar_diff_v2`, `max_stale_days=130`). |
+| `edgar_diff_v1` (Track 2) | **Merged — NO-GO at 25 stocks** (`PR #6`) | 25-stock 3-layer pilot (`672` scored diffs, holdout locked). `lexical_only`: `Mean IC +0.0405`, `Net SR -0.019`, `1/3` gates. FinBERT/LLM degraded Sharpe. Breadth test: see `edgar_diff_v2`. |
+| `edgar_diff_v2` (Track 2) | **NO-GO — track CLOSED** | 150 small/mid caps, 9 EDGAR trials in total: primary `fulltext_yoy` `Mean IC +0.0036` (`t +0.38`), `Net SR -0.029`, `DSR(9) 0.056`; the pilot's IC did not replicate. |
 | `crypto_carry_v3` | **Merged — Dev Passed** (`PR #7`, re-checked `PR #11`/`#12`) | Causal 30d `BTC`-beta hedge (`b30_hedged_t3_vt15`, holdout locked): after PR #11/#12 fixes, dev best-known `+1.698` Net SR (`3/3` gates in all stress cases; `DSR(27) = 0.953` across all v1–v3 trials; original pre-fix figure also `+1.698`, by coincidence, `BTC` beta `-0.0340 → -0.0064`). |
 | `hyperliquid_carry_v1` | **Merged** (`PR #8` `d6c34c7`) | HL-native pre-registered signal **FAIL** (`-0.488` Net SR). Post-hoc Cross-Venue Oracle (`data.binance.vision` → Hyperliquid) corrected from un-gated `+2.144` to **`+1.318` Net SR @ `10 bp` RT** (`+1.063` @ `19 bp` RT, `-14.4%` Max DD, `886` dev days) after HL `$1M` 30d ADV / 30-bar rule — below `1.5` gate; paper-tracking only (`production_ready: false`). **Delay caveat:** these figures trade at the UTC close, but Binance Vision published each of the last 5 days' files 8-11h later. Trading 1 day late gives `+1.066` @ `10 bp` / `+0.814` @ `19 bp` (`-23.6%` Max DD @ `10 bp`). |
 | Live Carry Oracle & Export | **Merged** (`PR #9` `09eee03`) | v2 weight export contract + `scripts/live_carry_snapshot.py`: Hyperliquid 30d `$1M`/30-bar rule, strict JSON `null`s, `rule_version` paper log, honest cross-venue `research_metrics`. **Fails closed:** a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written. |
 | TradeView Carry Book UI | **Merged & Live on Pi** (`trading-dashboard` `PR #3`) | `GET /api/rankings`, `RESEARCH ONLY` Carry Book, 3-state `1D` markers, `text-muted` contrast, single-row toolbar. Pi currently holds pre-fix `12-26` v1 export (`4` ineligible 30d legs, mislabeled `1.698` Sharpe) pending review & sync. |
 | Forward Paper Test | **Running (manual)** | `python scripts/run_daily_carry.py` logs the book, scores it at the Hyperliquid prices available when it was logged, and syncs it to the Pi if `CARRY_SYNC_TARGET` is set. Run it by hand each day after about 12:30 UTC. Rules are frozen in `experiments/hyperliquid_carry_v1/FORWARD_TEST.md`. Paper only. |
-| Phase 4 Scale-Out | **Queued** | **4A:** `4h` carry bucketing + GPU XGBoost ranker (`RTX 5070 Ti`); **4B:** `edgar_diff_v2` lexical-only (`100–150` mid/small-caps); **4C:** `500+` stocks × Gemma-4 (`3990X` + `3090 Ti`). |
+| Phase 4 Scale-Out | **Queued** | **4A:** `4h` carry bucketing + GPU XGBoost ranker (`RTX 5070 Ti`). **4B** closed the EDGAR track, so **4C** is skipped. |
 
 ## Key Features
 
@@ -71,5 +72,6 @@ streamlit run src/dashboard/main.py
 - **`experiments/crypto_carry_v2/REPORT.md`** — Track 1 dev & single-shot holdout results
 - **`experiments/crypto_carry_v3/REPORT.md`** — Causal `BTC`-beta hedge dev results (`b30_hedged_t3_vt15`)
 - **`experiments/edgar_diff_v1/REPORT.md`** — 25-stock 3-layer EDGAR pilot results & breadth diagnosis
+- **`experiments/edgar_diff_v2/REPORT.md`** — 150-stock lexical breadth test that closed the EDGAR track
 - **`experiments/edgar_diff_v1/HYPOTHESIS.md`** — Pinned Track 2 design and pre-run decisions
 - **`CLAUDE.md`** — Development guide, setup, conventions, and workflows

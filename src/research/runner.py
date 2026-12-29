@@ -19,6 +19,7 @@ from src.research.contract import (
     write_rankings_export,
     write_signal_export_v2,
 )
+from src.research.progress import sweep_progress
 from src.research.validation import (
     cross_sectional_rank_ic,
     deflated_sharpe_ratio,
@@ -556,11 +557,14 @@ def run_worker(
     rows: list[dict[str, Any]] = []
     candidates: list[tuple[ExperimentConfig, dict[str, Any], pd.DataFrame]] = []
 
-    for cfg in assigned:
-        row, scored = evaluate_config(spec, cfg, smoke=smoke, unlock_holdout=unlock_holdout)
-        rows.append(row)
-        if export_dashboard_dir is not None:
-            candidates.append((cfg, row, scored))
+    with sweep_progress(f"{spec.exp_id} worker {worker_id}", len(assigned)) as progress:
+        for cfg in assigned:
+            progress.update(status=_config_trial_name(cfg))
+            row, scored = evaluate_config(spec, cfg, smoke=smoke, unlock_holdout=unlock_holdout)
+            rows.append(row)
+            if export_dashboard_dir is not None:
+                candidates.append((cfg, row, scored))
+            progress.advance()
 
     shard_df = pd.DataFrame(rows)
     shard_path = Path(exp_dir) / "shards" / f"worker_{worker_id}.csv"

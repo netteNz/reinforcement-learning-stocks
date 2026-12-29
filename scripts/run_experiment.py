@@ -103,6 +103,15 @@ def main() -> None:
         render_leaderboard(pd.read_csv(lb_path))
         return
 
+    mod = importlib.import_module(exp_module)
+    if not hasattr(mod, "get_spec"):
+        raise AttributeError(f"Module {exp_module!r} must export get_spec() -> ExperimentSpec")
+    spec = mod.get_spec()
+
+    merge_script = getattr(spec, "merge_script", None)
+    if args.merge_shards and merge_script:
+        parser.error(f"{exp_module} writes its leaderboard only through {merge_script}")
+
     if (
         args.merge_shards
         and not args.smoke
@@ -118,11 +127,6 @@ def main() -> None:
             print(f"Merged {len(merged)} trial(s) -> {exp_dir / 'leaderboard.csv'}")
             render_leaderboard(merged)
             return
-
-    mod = importlib.import_module(exp_module)
-    if not hasattr(mod, "get_spec"):
-        raise AttributeError(f"Module {exp_module!r} must export get_spec() -> ExperimentSpec")
-    spec = mod.get_spec()
 
     shard_path = run_worker(
         spec,
