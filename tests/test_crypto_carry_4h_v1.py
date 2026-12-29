@@ -676,5 +676,5 @@ def test_timestamps_from_the_wrong_month_do_not_parse() -> None:
 
 def test_exclusion_list_has_a_reason_for_every_symbol() -> None:
     excluded = fd.load_excluded()
-    assert {"USDCUSDT", "BTCDOMUSDT", "DEFIUSDT", "PAXGUSDT"} <= set(excluded)
+    assert {"USDCUSDT", "ALLUSDT", "BTCDOMUSDT", "DEFIUSDT", "PAXGUSDT"} <= set(excluded)
     assert not {"SPXUSDT", "USTCUSDT", "STBLUSDT"} & set(excluded)  # Coins, not indices or pegs.

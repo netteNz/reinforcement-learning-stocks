@@ -1,6 +1,6 @@
 # Hypothesis: `crypto_carry_4h_v1`
 
-- **Status:** Pre-registered. Frozen before any score is computed on real data. Amended once, before scoring (section 10).
+- **Status:** Pre-registered. Frozen before any score is computed on real data. Amended before scoring, and its exclusion list corrected after scoring (section 10).
 - **Market:** `crypto` (Binance USD-M perpetual futures)
 - **Data:** `data.binance.vision` monthly 4h klines, funding and premium index, `2021-01` to `2025-10`
 - **Locked holdout start:** `2025-11-01`. This download contains no holdout data.
@@ -128,3 +128,11 @@ Real orders, wallets or keys, holdout unlocks, forward-test changes, scheduled j
 - **Cause:** not a leak, since purely random labels give the same negative IC. `topk` builds pairs only around the currently top-scored coins, so flipping the labels does not flip the score. The noise-trained score leaned towards coins with extreme feature values (correlation 0.58 to 0.71 with the mean absolute feature). `mean` treats both ends alike.
 - **Limits:** this is a change after the freeze. The diagnostic compared noise-trained models with development-period returns, though no strategy result was seen. On synthetic data `mean` recovered less of the signal than `topk` (0.32 vs 0.75 correlation), so the ranker may be weaker.
 - **Stop rule:** the leak check must pass on both learned trials before scoring. If `xgb_rank` fails it again, 4A closes without a third pairing setting.
+
+**Amendment 2 (2026-12-28, after scoring).** `ALLUSDT` added to `excluded_symbols.csv`. This applies the section 2 rule, which already removes indices; it does not change the rule.
+
+- **Trigger:** code review of PR #15. `ALLUSDT` is Binance's composite index of its USDT-quoted perps, launched 2025-08-06. Its daily return correlates 0.994 with the median coin's.
+- **Affected:** 52 days on which it could be traded, 2025-09-04 to 2025-10-25, in all three trials.
+- **Already seen:** the first run, from commit `9ca9ba5` (results in `7fb3708`), failed 5 of 6 gates with `xgb_rank` net Sharpe +0.119 and the control at +1.253.
+- **Unchanged:** gates, features, model settings, seeds, costs and the 36-trial count. All 604 symbols were checked again and no other index, stablecoin or metal was found.
+- **Rule:** the leak check and sweep are rerun once on 603 coins. The corrected result is final whichever way it goes, and the report shows both.

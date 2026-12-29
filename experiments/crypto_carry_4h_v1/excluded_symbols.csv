@@ -1,4 +1,5 @@
 symbol,reason
+ALLUSDT,index: Binance composite of all USDT-quoted perps
 BLUEBIRDUSDT,index: Bluebird index basket
 BTCDOMUSDT,index: BTC dominance
 DEFIUSDT,index: DeFi composite basket
