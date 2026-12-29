@@ -362,6 +362,23 @@ def test_shuffle_keeps_each_days_labels() -> None:
         np.testing.assert_allclose(np.sort(shuffled[days == day]), np.sort(y[days == day]))
 
 
+@pytest.mark.parametrize(
+    ("pairing", "symmetric"),
+    [({}, True), ({"lambdarank_pair_method": "topk", "lambdarank_num_pair_per_sample": 20}, False)],
+)
+def test_flipping_noise_labels_flips_the_scores(pairing: dict[str, object], symmetric: bool) -> None:
+    """A ranker that treats both ends alike has no label-independent tilt; "topk" fails (amendment 1)."""
+    rng = np.random.default_rng(0)
+    days = pd.Series(np.repeat(np.arange(150), 80))
+    X, X_test = rng.uniform(-1, 1, (len(days), 6)), rng.uniform(-1, 1, (len(days), 6))
+    noise = pd.Series(rng.normal(size=len(days)))
+    config = next(c for c in sp.CryptoCarry4hSpec().default_configs() if c.params["name"] == sp.PRIMARY_TRIAL)
+    config = dataclasses.replace(config, params={**config.params, "device": "cpu", "rounds": 100, "xgb": pairing})
+    scores, flipped = (sp._xgb_rank(X, y, days, X_test, days, config) for y in (noise, -noise))
+    correlation = np.corrcoef(scores, flipped)[0, 1]
+    assert (correlation < -0.7) == symmetric, correlation
+
+
 def test_trials_are_the_registered_three() -> None:
     configs = sp.CryptoCarry4hSpec().default_configs()
     assert [c.params["name"] for c in configs] == ["fixed_carry_taker", "ridge_rank", "xgb_rank"]

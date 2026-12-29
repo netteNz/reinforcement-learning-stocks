@@ -1,6 +1,6 @@
 # Hypothesis: `crypto_carry_4h_v1`
 
-- **Status:** Pre-registered. Frozen before any score is computed on real data.
+- **Status:** Pre-registered. Frozen before any score is computed on real data. Amended once, before scoring (section 10).
 - **Market:** `crypto` (Binance USD-M perpetual futures)
 - **Data:** `data.binance.vision` monthly 4h klines, funding and premium index, `2021-01` to `2025-10`
 - **Locked holdout start:** `2025-11-01`. This download contains no holdout data.
@@ -81,7 +81,7 @@ The price at time `T` is the close of the 4h bar ending at `T`.
 
 Rolling windows need half their bars.
 
-**XGBoost:** `tree_method hist`, `device cuda` (no CPU fallback), `max_depth 3`, 300 rounds, `eta 0.05`, `subsample 0.8`, `colsample_bytree 0.8`, `min_child_weight 50`, `reg_lambda 10`, `lambdarank_pair_method topk`, `lambdarank_num_pair_per_sample 20`, seeds 1-5. Each seed's predictions are percentile-ranked within the day, then averaged. Ranking group = day; days with fewer than 10 labelled eligible coins are left out of training.
+**XGBoost:** `tree_method hist`, `device cuda` (no CPU fallback), `max_depth 3`, 300 rounds, `eta 0.05`, `subsample 0.8`, `colsample_bytree 0.8`, `min_child_weight 50`, `reg_lambda 10`, `lambdarank_pair_method mean`, `lambdarank_num_pair_per_sample 1` (amendment 1), seeds 1-5. Each seed's predictions are percentile-ranked within the day, then averaged. Ranking group = day; days with fewer than 10 labelled eligible coins are left out of training.
 
 Fewer than 50 usable training rows stops the run.
 
@@ -111,3 +111,20 @@ The v2 holdout has already been used once, so even a pass is weaker evidence tha
 ## 9. Out of scope
 
 Real orders, wallets or keys, holdout unlocks, forward-test changes, scheduled jobs, dashboard export.
+
+## 10. Amendments
+
+**Amendment 1 (2026-12-28, before any real-label model was fitted or scored).** `xgb_rank` pairing changed from `topk` with 20 pairs to `mean` with 1 pair per sample. Nothing else changed: same gates, features, other parameters, seeds and 36-trial count.
+
+- **Trigger:** the leak check failed for `xgb_rank` (mean rank IC -0.02609, SE 0.00328, 10 shuffles). `ridge_rank` passed (+0.00166, SE 0.00422).
+- **Diagnostic:** models trained on noise labels only (6 repeats, 2 seeds), scored by rank IC on the development folds:
+
+| Noise labels | `topk` | `mean` |
+|---|---:|---:|
+| Shuffled within day | -0.0183 (SE 0.0052) | +0.0023 (SE 0.0012) |
+| Same shuffles, flipped (`4 - label`) | -0.0307 (SE 0.0077) | -0.0019 (SE 0.0011) |
+| Purely random | -0.0237 (SE 0.0070) | not run |
+
+- **Cause:** not a leak, since purely random labels give the same negative IC. `topk` builds pairs only around the currently top-scored coins, so flipping the labels does not flip the score. The noise-trained score leaned towards coins with extreme feature values (correlation 0.58 to 0.71 with the mean absolute feature). `mean` treats both ends alike.
+- **Limits:** this is a change after the freeze. The diagnostic compared noise-trained models with development-period returns, though no strategy result was seen. On synthetic data `mean` recovered less of the signal than `topk` (0.32 vs 0.75 correlation), so the ranker may be weaker.
+- **Stop rule:** the leak check must pass on both learned trials before scoring. If `xgb_rank` fails it again, 4A closes without a third pairing setting.

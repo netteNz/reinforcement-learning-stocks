@@ -62,8 +62,10 @@ XGB_PARAMS: dict[str, Any] = {
     "colsample_bytree": 0.8,
     "min_child_weight": 50,
     "reg_lambda": 10,
-    "lambdarank_pair_method": "topk",
-    "lambdarank_num_pair_per_sample": 20,
+    # "mean" samples pairs evenly. "topk" pairs only around the current top scores, which tilts
+    # even noise-trained models against extreme-feature coins (HYPOTHESIS.md, amendment 1).
+    "lambdarank_pair_method": "mean",
+    "lambdarank_num_pair_per_sample": 1,
 }
 
 
