@@ -35,18 +35,33 @@ REPORTED_10BP = {"carry": 1.522, "carry_basis": 1.912, "carry_taker": 2.144}
 OLD_REQUIRED = ["score", "fwd_return", RAW_VOL_COL, LONG_BLOCK_COL, BETA_30_COL]
 
 
-def dev_scores(spec: Any, variants: tuple[str, ...]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return the dev panel and one score column per variant, computed on the venue's own universe."""
+def purge_holdout_priced(panel: pd.DataFrame, full: pd.DataFrame) -> pd.DataFrame:
+    """Blank returns whose exit price is a holdout close (the last dev day exits on 2025-11-01)."""
+    purged, _ = enforce_holdout_vault(full, HOLDOUT_START, label_horizon_bars=1)
+    out = panel.copy()
+    for col in ("fwd_return", REALIZED_RETURN_COL):
+        out[col] = purged[col].to_numpy()
+    return out
+
+
+def dev_scores(spec: Any, variants: tuple[str, ...]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Return (dev panel, the same panel purged at the holdout edge, one score column per variant).
+
+    Scores are computed on the venue's own universe. The unpurged panel exists only to reproduce
+    the numbers first published in REPORT.md section 4.
+    """
     cfg = spec.default_configs()[1]
-    panel, _ = enforce_holdout_vault(spec.load_panel(cfg), HOLDOUT_START)
+    full = spec.load_panel(cfg)
+    panel, _ = enforce_holdout_vault(full, HOLDOUT_START)
     panel = panel.reset_index(drop=True)
+    purged = purge_holdout_priced(panel, full)
     features = spec.compute_features(panel, cfg)
     scores = panel[KEYS].copy()
     no_train = features.iloc[:0]
     for variant in variants:
         v_cfg = dataclasses.replace(cfg, params={"name": variant, "variant": variant})
         scores[variant] = spec.fit_predict(no_train, pd.Series(dtype=float), features, v_cfg)
-    return panel, scores
+    return panel, purged, scores
 
 
 def same_coin_days(hl_panel: pd.DataFrame, hl: pd.DataFrame, bn: pd.DataFrame) -> pd.DataFrame:
@@ -68,7 +83,8 @@ def delay_returns(panel: pd.DataFrame, days: int) -> pd.DataFrame:
     """Book each date's weights against the return `days` rows later (trading that many days late).
 
     Only the realized return moves; a row whose later bar is not exactly `days` calendar days on
-    gets NaN. Vol targeting is computed from portfolio returns, so it uses the shifted ones too.
+    gets NaN. Vol targeting then sees the shifted returns too, so score these panels with
+    `vol_target_lag=days`: the latest `days` of them are not known when the signal is computed.
     """
     out = panel.sort_values(["symbol", "timestamp"], kind="mergesort").reset_index(drop=True)
     by_symbol = out.groupby("symbol", sort=False)
@@ -77,12 +93,13 @@ def delay_returns(panel: pd.DataFrame, days: int) -> pd.DataFrame:
     return out
 
 
-def score(label: dict[str, str], panel: pd.DataFrame, target_col: str) -> dict[str, Any]:
+def score(label: dict[str, str], panel: pd.DataFrame, target_col: str, vol_target_lag: int = 0) -> dict[str, Any]:
     fee, spread = COSTS[label["cost"]]
     m = long_short_bucket_metrics(
         panel, target_col=target_col, top_frac=0.2, fee_bps=fee, spread_bps=spread,
         periods_per_year=365.0, vol_col=RAW_VOL_COL, long_block_col=LONG_BLOCK_COL,
         tranche_days=3, target_vol_ann=0.15, beta_col=BETA_30_COL, beta_hedge_symbol=HEDGE_SYMBOL,
+        vol_target_lag=vol_target_lag,
     )
     scored = panel.loc[panel["score"].notna(), "symbol"]
     return {**label, "coin_days": len(scored), "coins": scored.nunique(), **m}
@@ -93,23 +110,24 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=4)
     workers = parser.parse_args().workers
 
-    hl_panel, hl = dev_scores(HyperliquidCarryV1Spec(), HL_VARIANTS)
-    _, bn = dev_scores(CryptoCarryV3Spec(), BN_VARIANTS)
+    raw_panel, hl_panel, hl = dev_scores(HyperliquidCarryV1Spec(), HL_VARIANTS)
+    _, _, bn = dev_scores(CryptoCarryV3Spec(), BN_VARIANTS)
+    raw_overlap = raw_panel.merge(bn, on=KEYS, how="inner", validate="one_to_one")
     overlap = hl_panel.merge(bn, on=KEYS, how="inner", validate="one_to_one")
     matched = same_coin_days(hl_panel, hl, bn).rename(columns={"carry_taker": "carry_taker_bn"})
 
-    jobs: list[tuple[dict[str, str], pd.DataFrame, str]] = []
+    jobs: list[tuple[dict[str, str], pd.DataFrame, str, int]] = []
     for v in BN_VARIANTS:
         scored = overlap.assign(score=overlap[v])
-        old = scored.replace([np.inf, -np.inf], np.nan).dropna(subset=OLD_REQUIRED)
-        jobs.append(({"case": "as_reported", "signal": "binance", "variant": v, "cost": "10bp"}, old, "fwd_return"))
+        old = raw_overlap.assign(score=raw_overlap[v]).replace([np.inf, -np.inf], np.nan).dropna(subset=OLD_REQUIRED)
+        jobs.append(({"case": "as_reported", "signal": "binance", "variant": v, "cost": "10bp"}, old, "fwd_return", 0))
         for cost in COSTS:
-            jobs.append(({"case": "fixed", "signal": "binance", "variant": v, "cost": cost}, scored, REALIZED_RETURN_COL))
+            jobs.append(({"case": "fixed", "signal": "binance", "variant": v, "cost": cost}, scored, REALIZED_RETURN_COL, 0))
             for venue, tag in (("binance", "bn"), ("hyperliquid", "hl")):
                 if f"{v}_{tag}" in matched.columns:
                     jobs.append((
                         {"case": "same_coin_days", "signal": venue, "variant": v, "cost": cost},
-                        matched.assign(score=matched[f"{v}_{tag}"]), REALIZED_RETURN_COL,
+                        matched.assign(score=matched[f"{v}_{tag}"]), REALIZED_RETURN_COL, 0,
                     ))
 
     # Binance Vision publishes hours after the close, so also price the signal 1 and 2 days late.
@@ -119,7 +137,7 @@ def main() -> None:
         for cost in COSTS:
             jobs.append((
                 {"case": f"same_coin_days_delay_{days}d", "signal": "binance", "variant": "carry_taker", "cost": cost},
-                delayed, REALIZED_RETURN_COL,
+                delayed, REALIZED_RETURN_COL, days,
             ))
 
     with ProcessPoolExecutor(max_workers=workers) as pool:

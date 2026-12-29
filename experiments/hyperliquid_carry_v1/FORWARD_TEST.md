@@ -38,4 +38,5 @@ Marks are fetched after all signal data has been downloaded, so no book is enter
 
 ## Stop and promotion
 - **Stop** if executable drawdown at **19 bp** reaches **-25%** or worse. The 1-day-late dev backtest itself just crossed this (-25.2%), so a stop means "as bad as the worst of the conservative backtest", not proof that the edge is gone.
+  - *Note, 2026-12-29:* that backtest was corrected (`REPORT.md` section 9) and its worst drop is now -26.0%. The stop stays at -25%, and no rule changed.
 - **No promotion on Sharpe alone.** At a true Sharpe near 1, a full year gives a t-statistic of only about 1.

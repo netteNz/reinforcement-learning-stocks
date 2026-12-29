@@ -157,6 +157,53 @@ def test_cross_venue_csv_records_delay_cases() -> None:
     from experiments.hyperliquid_carry_v1.cross_venue_check import OUT_PATH
 
     df = pd.read_csv(OUT_PATH)
-    for days, cost, sharpe in ((1, "10bp", 1.066), (1, "19bp", 0.814), (2, "10bp", 0.930), (2, "19bp", 0.678)):
+    for days, cost, sharpe in ((1, "10bp", 0.949), (1, "19bp", 0.699), (2, "10bp", 0.758), (2, "19bp", 0.510)):
         row = df.loc[(df["case"] == f"same_coin_days_delay_{days}d") & (df["cost"] == cost)]
         assert row["net_sharpe"].tolist() == [pytest.approx(sharpe, abs=5e-4)]
+
+
+def test_purge_blanks_only_returns_priced_in_the_holdout() -> None:
+    from experiments.hyperliquid_carry_v1.cross_venue_check import purge_holdout_priced
+    from src.research.contract import REALIZED_RETURN_COL
+
+    days = pd.date_range("2025-10-29", "2025-11-02", tz="UTC")
+    full = pd.DataFrame({"symbol": "A-USD", "timestamp": days, "fwd_return": 0.1, REALIZED_RETURN_COL: 0.1})
+    dev = full.loc[full["timestamp"] < "2025-11-01"].reset_index(drop=True)
+
+    out = purge_holdout_priced(dev, full)
+
+    np.testing.assert_allclose(out[REALIZED_RETURN_COL], [0.1, 0.1, np.nan])
+    np.testing.assert_allclose(out["fwd_return"], [0.1, 0.1, np.nan])
+    assert dev[REALIZED_RETURN_COL].notna().all()
+
+
+def test_delayed_vol_scale_ignores_returns_unknown_at_signal_time() -> None:
+    """One day late, day D's size must not react to the return that ends on day D+1."""
+    from experiments.crypto_carry_v2.spec import LONG_BLOCK_COL, RAW_VOL_COL
+    from experiments.crypto_carry_v3.spec import BETA_30_COL, HEDGE_SYMBOL
+    from experiments.hyperliquid_carry_v1.cross_venue_check import delay_returns
+    from src.research.contract import REALIZED_RETURN_COL
+    from src.research.validation import long_short_bucket_metrics
+
+    rng = np.random.default_rng(0)
+    days = pd.date_range("2025-01-01", periods=60, tz="UTC")
+    symbols = [HEDGE_SYMBOL, *[f"C{i}-USD" for i in range(9)]]
+    panel = pd.DataFrame([(d, s) for d in days for s in symbols], columns=["timestamp", "symbol"])
+    panel["score"] = rng.normal(size=len(panel))
+    panel[REALIZED_RETURN_COL] = rng.normal(0.0, 0.05, size=len(panel))
+    panel = panel.assign(**{RAW_VOL_COL: 0.05, LONG_BLOCK_COL: False, BETA_30_COL: 1.0})
+    book_day = days[40]
+
+    def scale(p: pd.DataFrame, lag: int) -> float:
+        _, w = long_short_bucket_metrics(
+            delay_returns(p, 1), target_col=REALIZED_RETURN_COL, vol_col=RAW_VOL_COL, long_block_col=LONG_BLOCK_COL,
+            tranche_days=3, target_vol_ann=0.15, beta_col=BETA_30_COL, beta_hedge_symbol=HEDGE_SYMBOL,
+            vol_target_lag=lag, return_weights=True,
+        )
+        return float(w.loc[pd.to_datetime(w["timestamp"], utc=True) == book_day, "vol_scale"].iloc[0])
+
+    # The return earned from book_day's close is unknown when book_day's signal is computed.
+    shocked = panel.copy()
+    shocked.loc[shocked["timestamp"] == book_day, REALIZED_RETURN_COL] *= 10
+    assert scale(shocked, 0) != pytest.approx(scale(panel, 0))
+    assert scale(shocked, 1) == pytest.approx(scale(panel, 1))

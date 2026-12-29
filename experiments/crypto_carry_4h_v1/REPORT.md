@@ -25,8 +25,9 @@ contract (see "Correction"). Rules: `HYPOTHESIS.md`, including two amendments.
 
 ## What it means
 - **A high IC did not become profit.** Both learned trials have about ten times the control's IC and far lower Sharpe.
-  Rank IC covers every coin and ignores the size of moves; the book holds only the top and bottom 20%. Which of those
-  matters most was not tested.
+  Rank IC ignores the size of moves. Sorted by score, the median next-day return improves steadily from the worst fifth
+  of coins to the best, but the average return barely does: best minus worst is +0.4 bp a day for `ridge_rank` (t = 0.07)
+  and +3.9 bp for `xgb_rank` (t = 0.75). (Checked 2026-12-29.)
 - **Costs take most of what is left, but are not the whole story.** They cut `xgb_rank` from +1.140 gross to +0.117 net.
   Its gross Sharpe is still well below the control's +2.066.
 - **Trees did not clearly beat a linear model.** `xgb_rank` minus `ridge_rank`: t = +0.54.
@@ -79,6 +80,22 @@ The control's net Sharpe is +1.253 in both runs.
   57 rows, 51 of them on 2023-08-16.
 - All ten daily moves above 5x are continuous trading, not contract changes. Relistings after a halt of more than five
   days are treated as new listings.
+
+## Held coins with no return (added 2026-12-29)
+The harness books zero when a held coin has no return that day: 345 coin-days for the control, 388 for `xgb_rank` and 302
+for `ridge_rank`. This report first left that out. For the control:
+- **125 fall in two Binance archive gaps** (signal dates 2022-02-25 to 02-27 and 03-31 to 04-02). They are not missing
+  profit or loss: the return across the gap is already booked on the last day before it.
+- **220 follow 62 delistings or long halts.** The position before each one was closed at the last traded price.
+
+| One extra move per delisting | Control net Sharpe (+1.253 as reported) |
+|---|---:|
+| Every coin falls 50% | +1.183 |
+| Every coin rises 50% | +1.329 |
+| 10% against the position | +1.174 |
+| 25% against the position | +1.064 |
+
+No verdict changes. This stress was not run for the two rankers.
 
 ## Limits
 - Binance has no funding files for the early listings of ICP, TLM and BNX (939 of about 343,000 liquid rows). Those rows
