@@ -1,0 +1,7 @@
+symbol,reason
+BLUEBIRDUSDT,index: Bluebird index basket
+BTCDOMUSDT,index: BTC dominance
+DEFIUSDT,index: DeFi composite basket
+FOOTBALLUSDT,index: football fan token basket
+PAXGUSDT,tokenized metal: PAX Gold tracks the gold price
+USDCUSDT,stablecoin: USDC pegged to USD
