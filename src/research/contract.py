@@ -46,6 +46,8 @@ class ExperimentConfig:
     beta_hedge_symbol: str | None = None
     beta_hedge_cap: float = 0.75
     label_horizon_bars: int | None = None
+    min_train_periods: int | None = None  # None keeps the runner's 30 (15 in smoke).
+    vol_target_lag: int = 0  # Latest returns not yet known when the book is computed.
     params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -71,6 +73,12 @@ class ExperimentConfig:
             raise ValueError(
                 f"label_horizon_bars must be >= 1 when set, got {self.label_horizon_bars}"
             )
+        if self.min_train_periods is not None and self.min_train_periods < 1:
+            raise ValueError(
+                f"min_train_periods must be >= 1 when set, got {self.min_train_periods}"
+            )
+        if self.vol_target_lag < 0:
+            raise ValueError(f"vol_target_lag must be >= 0, got {self.vol_target_lag}")
         # Validate ISO date eagerly so vault splits never fail mid-run.
         pd.Timestamp(self.holdout_start, tz="UTC")
 

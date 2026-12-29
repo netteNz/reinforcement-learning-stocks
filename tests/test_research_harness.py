@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -16,12 +17,13 @@ from src.research.contract import (
     write_rankings_export,
     write_signal_export_v2,
 )
-from src.research.runner import merge_shards, run_worker, shard_configs
+from src.research.runner import evaluate_config, merge_shards, run_worker, shard_configs
 from src.research.validation import (
     cross_sectional_rank_ic,
     deflated_sharpe_ratio,
     enforce_holdout_vault,
     long_short_bucket_metrics,
+    newey_west_t,
     purged_walk_forward_splits,
 )
 
@@ -819,4 +821,65 @@ def test_export_panel_emits_weights_when_last_dev_bar_labels_are_nan(tmp_path: P
         assert last_bar["target_weight"] == pytest.approx(r["target_weight"])
 
 
+def test_vol_target_lag_ignores_the_latest_returns_by_hand() -> None:
+    # One long (A) and one short (B): the unscaled return each day is exactly A's return.
+    rets = [0.10, -0.10, 0.001, -0.001, 0.05]
+    dates = pd.date_range("2025-01-01", periods=len(rets), freq="D", tz="UTC")
+    panel = pd.DataFrame(
+        [
+            {"timestamp": d, "symbol": s, "score": score, "fwd_return": r if s == "A" else 0.0}
+            for d, r in zip(dates, rets)
+            for s, score in (("A", 1.0), ("B", -1.0))
+        ]
+    )
+    kwargs = dict(
+        top_frac=0.5, fee_bps=0.0, spread_bps=0.0, periods_per_year=365.0,
+        target_vol_ann=0.15, vol_target_window=2,
+    )
+    daily = 0.15 / 365.0**0.5
 
+    def expected(lag: int) -> float:
+        equity = 1.0
+        for t, r in enumerate(rets):
+            known = rets[: max(t - lag, 0)]
+            scale = min(1.0, daily / np.std(known[-2:], ddof=1)) if len(known) >= 2 else 1.0
+            equity *= 1.0 + r * scale
+        return equity - 1.0
+
+    for lag in (0, 1, 2):
+        out = long_short_bucket_metrics(panel, vol_target_lag=lag, **kwargs)
+        assert out["cum_return_net"] == pytest.approx(expected(lag))
+    assert expected(0) != pytest.approx(expected(1))
+    assert long_short_bucket_metrics(panel, **kwargs) == long_short_bucket_metrics(
+        panel, vol_target_lag=0, **kwargs
+    )
+    with pytest.raises(ValueError, match="vol_target_lag"):
+        long_short_bucket_metrics(panel, vol_target_lag=-1, **kwargs)
+
+
+def test_new_config_fields_default_to_the_old_behaviour() -> None:
+    spec = get_spec()
+    cfg = spec.default_configs()[0]
+    assert (cfg.min_train_periods, cfg.vol_target_lag) == (None, 0)
+
+    row, scored = evaluate_config(spec, cfg)
+    explicit, explicit_scored = evaluate_config(
+        spec, dataclasses.replace(cfg, min_train_periods=30, vol_target_lag=0)
+    )
+    assert row == pytest.approx(explicit, nan_ok=True)
+    pd.testing.assert_frame_equal(scored, explicit_scored)
+    later, later_scored = evaluate_config(spec, dataclasses.replace(cfg, min_train_periods=40))
+    assert later["min_train_periods"] == 40
+    assert len(later_scored) < len(scored)
+
+    with pytest.raises(ValueError, match="min_train_periods"):
+        dataclasses.replace(cfg, min_train_periods=0)
+    with pytest.raises(ValueError, match="vol_target_lag"):
+        dataclasses.replace(cfg, vol_target_lag=-1)
+
+
+def test_newey_west_t_matches_the_plain_t_at_zero_lags() -> None:
+    x = pd.Series([0.01, 0.03, -0.02, 0.04, 0.02])
+    plain = x.mean() / (x.std(ddof=0) / len(x) ** 0.5)
+    assert newey_west_t(x, lags=0) == pytest.approx(plain)
+    assert np.isnan(newey_west_t(x.iloc[:1]))
