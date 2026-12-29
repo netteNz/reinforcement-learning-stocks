@@ -1,0 +1,196 @@
+trial,check,key,value
+v1_breadth,cost_7bp,net_sharpe,-0.22972138843843126
+v1_breadth,cost_7bp,max_drawdown,-0.17739589255829716
+v1_breadth,cost_22bp,net_sharpe,-0.4967400652934049
+v1_breadth,cost_22bp,max_drawdown,-0.27598527018339775
+v1_breadth,same_session,net_sharpe,-0.2775133210749519
+v1_breadth,same_session,max_drawdown,-0.1983334659080026
+v1_breadth,same_session,mean_ic,7.915472363809343e-05
+v1_breadth,phase_net_sharpe,00,-0.3192134531793769
+v1_breadth,phase_net_sharpe,01,-0.1566634129938166
+v1_breadth,phase_net_sharpe,02,-0.12244301578325781
+v1_breadth,phase_net_sharpe,03,-0.11225837508839263
+v1_breadth,phase_net_sharpe,04,-0.1810317356599099
+v1_breadth,phase_net_sharpe,05,-0.3165750367713751
+v1_breadth,phase_net_sharpe,06,-0.23561145950366202
+v1_breadth,phase_net_sharpe,07,-0.11968416789421527
+v1_breadth,phase_net_sharpe,08,-0.17002829531570424
+v1_breadth,phase_net_sharpe,09,-0.42325792272552654
+v1_breadth,phase_net_sharpe,10,-0.2279420529208124
+v1_breadth,phase_net_sharpe,11,-0.13322212314115897
+v1_breadth,phase_net_sharpe,12,-0.04745327259825274
+v1_breadth,phase_net_sharpe,13,-0.27917361851350564
+v1_breadth,phase_net_sharpe,14,-0.10275025383686147
+v1_breadth,phase_net_sharpe,15,-0.17698035891588473
+v1_breadth,phase_net_sharpe,16,-0.30763658406509115
+v1_breadth,phase_net_sharpe,17,-0.12744138501396865
+v1_breadth,phase_net_sharpe,18,-0.1588050631898468
+v1_breadth,phase_net_sharpe,19,-0.19447323762291596
+v1_breadth,phase_net_sharpe,20,-0.3061049878766893
+v1_breadth,ic_t_newey_west,t_stat,-0.017146374478003625
+v1_breadth,yearly_ic,2019,-0.034875230813603275
+v1_breadth,yearly_ic,2020,-0.02073804825234693
+v1_breadth,yearly_ic,2021,0.01601922682605058
+v1_breadth,yearly_ic,2022,0.01311229958476203
+v1_breadth,yearly_ic,2023,0.01716353150001063
+v1_breadth,yearly_ic,2024,0.003365392100941373
+v1_breadth,yearly_ic,2025,-0.023853121550715697
+v1_breadth,yearly_net_return,2019,-0.0038536235621715598
+v1_breadth,yearly_net_return,2020,-0.16196583806227927
+v1_breadth,yearly_net_return,2021,0.01164844850120561
+v1_breadth,yearly_net_return,2022,0.07024808688312678
+v1_breadth,yearly_net_return,2023,-0.0037904880459175283
+v1_breadth,yearly_net_return,2024,-0.0030345160688203254
+v1_breadth,yearly_net_return,2025,-0.10031122627685451
+v1_breadth,sector_net_weight_mean,Communication Services,-0.01573049809205926
+v1_breadth,sector_gross_weight_mean,Communication Services,0.07008728398801704
+v1_breadth,sector_net_weight_mean,Consumer Discretionary,-0.01814300489044144
+v1_breadth,sector_gross_weight_mean,Consumer Discretionary,0.17297832413655914
+v1_breadth,sector_net_weight_mean,Consumer Staples,-0.016525956654008005
+v1_breadth,sector_gross_weight_mean,Consumer Staples,0.02357029819299336
+v1_breadth,sector_net_weight_mean,Energy,-0.0027035266295749104
+v1_breadth,sector_gross_weight_mean,Energy,0.038896319789143444
+v1_breadth,sector_net_weight_mean,Financials,0.08922775538951506
+v1_breadth,sector_gross_weight_mean,Financials,0.3674660617776393
+v1_breadth,sector_net_weight_mean,Health Care,-0.024061363580313026
+v1_breadth,sector_gross_weight_mean,Health Care,0.22182874568922858
+v1_breadth,sector_net_weight_mean,Industrials,0.0002750306490437372
+v1_breadth,sector_gross_weight_mean,Industrials,0.36590028277418335
+v1_breadth,sector_net_weight_mean,Materials,-0.06877158307601677
+v1_breadth,sector_gross_weight_mean,Materials,0.2250378472594124
+v1_breadth,sector_net_weight_mean,Real Estate,0.007718894363020077
+v1_breadth,sector_gross_weight_mean,Real Estate,0.2109652716713409
+v1_breadth,sector_net_weight_mean,Technology,-0.018240202086625683
+v1_breadth,sector_gross_weight_mean,Technology,0.14044398782374737
+v1_breadth,sector_net_weight_mean,Utilities,0.0669544546074602
+v1_breadth,sector_gross_weight_mean,Utilities,0.16282557689773514
+fulltext_yoy,cost_7bp,net_sharpe,0.0323838045708328
+fulltext_yoy,cost_7bp,max_drawdown,-0.36500058035645505
+fulltext_yoy,cost_22bp,net_sharpe,-0.1526947603961552
+fulltext_yoy,cost_22bp,max_drawdown,-0.39641884823930074
+fulltext_yoy,same_session,net_sharpe,-0.058584216730893125
+fulltext_yoy,same_session,max_drawdown,-0.37267222679275674
+fulltext_yoy,same_session,mean_ic,0.003604099246588936
+fulltext_yoy,phase_net_sharpe,00,-0.029145193541545742
+fulltext_yoy,phase_net_sharpe,01,-0.09896101432467909
+fulltext_yoy,phase_net_sharpe,02,-0.20788558455068082
+fulltext_yoy,phase_net_sharpe,03,-0.17839676115322542
+fulltext_yoy,phase_net_sharpe,04,-0.19492059972878437
+fulltext_yoy,phase_net_sharpe,05,-0.2317162401052795
+fulltext_yoy,phase_net_sharpe,06,-0.35673840178247124
+fulltext_yoy,phase_net_sharpe,07,-0.21797761677729333
+fulltext_yoy,phase_net_sharpe,08,-0.1118374285653119
+fulltext_yoy,phase_net_sharpe,09,-0.1960596853889953
+fulltext_yoy,phase_net_sharpe,10,-0.37304898464498515
+fulltext_yoy,phase_net_sharpe,11,-0.4283197526755988
+fulltext_yoy,phase_net_sharpe,12,-0.32653595948252795
+fulltext_yoy,phase_net_sharpe,13,-0.44722700466304965
+fulltext_yoy,phase_net_sharpe,14,-0.4614352431124528
+fulltext_yoy,phase_net_sharpe,15,-0.3595393622378277
+fulltext_yoy,phase_net_sharpe,16,-0.22298924713566096
+fulltext_yoy,phase_net_sharpe,17,-0.2419354409426578
+fulltext_yoy,phase_net_sharpe,18,-0.011007620924280542
+fulltext_yoy,phase_net_sharpe,19,-0.029115236553372212
+fulltext_yoy,phase_net_sharpe,20,-0.014250783984644645
+fulltext_yoy,ic_t_newey_west,t_stat,0.37699762230720146
+fulltext_yoy,yearly_ic,2019,-0.024392838007124346
+fulltext_yoy,yearly_ic,2020,-0.015344057814896799
+fulltext_yoy,yearly_ic,2021,-0.013579259054069072
+fulltext_yoy,yearly_ic,2022,-0.02298435337299054
+fulltext_yoy,yearly_ic,2023,0.04432710368853599
+fulltext_yoy,yearly_ic,2024,0.040607413270722925
+fulltext_yoy,yearly_ic,2025,-0.0010261746488722941
+fulltext_yoy,yearly_net_return,2019,-0.02786326313516163
+fulltext_yoy,yearly_net_return,2020,-0.12298376670383582
+fulltext_yoy,yearly_net_return,2021,-0.12616331103164302
+fulltext_yoy,yearly_net_return,2022,-0.05726485924051816
+fulltext_yoy,yearly_net_return,2023,0.1681349713281537
+fulltext_yoy,yearly_net_return,2024,0.15304199889980796
+fulltext_yoy,yearly_net_return,2025,0.0038852024188460454
+fulltext_yoy,sector_net_weight_mean,Communication Services,-0.03835295260445282
+fulltext_yoy,sector_gross_weight_mean,Communication Services,0.0674260021473253
+fulltext_yoy,sector_net_weight_mean,Consumer Discretionary,-0.0545140789049879
+fulltext_yoy,sector_gross_weight_mean,Consumer Discretionary,0.18386698272600763
+fulltext_yoy,sector_net_weight_mean,Consumer Staples,-0.025944416712247134
+fulltext_yoy,sector_gross_weight_mean,Consumer Staples,0.03218954840805453
+fulltext_yoy,sector_net_weight_mean,Energy,-0.0032767420495630846
+fulltext_yoy,sector_gross_weight_mean,Energy,0.028458631140648217
+fulltext_yoy,sector_net_weight_mean,Financials,0.13034043891879718
+fulltext_yoy,sector_gross_weight_mean,Financials,0.3330719981924499
+fulltext_yoy,sector_net_weight_mean,Health Care,0.014102732263132923
+fulltext_yoy,sector_gross_weight_mean,Health Care,0.21159335906592563
+fulltext_yoy,sector_net_weight_mean,Industrials,-0.03923605031256333
+fulltext_yoy,sector_gross_weight_mean,Industrials,0.4156900414361272
+fulltext_yoy,sector_net_weight_mean,Materials,-0.13420447190667137
+fulltext_yoy,sector_gross_weight_mean,Materials,0.22331490316793376
+fulltext_yoy,sector_net_weight_mean,Real Estate,0.09980996309314821
+fulltext_yoy,sector_gross_weight_mean,Real Estate,0.24097132558210954
+fulltext_yoy,sector_net_weight_mean,Technology,0.0007596818721074341
+fulltext_yoy,sector_gross_weight_mean,Technology,0.1441047080696421
+fulltext_yoy,sector_net_weight_mean,Utilities,0.050515896343299845
+fulltext_yoy,sector_gross_weight_mean,Utilities,0.11931250006377611
+fulltext_yoy_sector,cost_7bp,net_sharpe,0.3100102989474866
+fulltext_yoy_sector,cost_7bp,max_drawdown,-0.3084083638834245
+fulltext_yoy_sector,cost_22bp,net_sharpe,0.08758561150696972
+fulltext_yoy_sector,cost_22bp,max_drawdown,-0.34331854510180637
+fulltext_yoy_sector,same_session,net_sharpe,0.21119255189048497
+fulltext_yoy_sector,same_session,max_drawdown,-0.3194763365571467
+fulltext_yoy_sector,same_session,mean_ic,0.003921862603643735
+fulltext_yoy_sector,phase_net_sharpe,00,0.23597992155551337
+fulltext_yoy_sector,phase_net_sharpe,01,0.1329420272648168
+fulltext_yoy_sector,phase_net_sharpe,02,0.005874301962589385
+fulltext_yoy_sector,phase_net_sharpe,03,0.03590403953942659
+fulltext_yoy_sector,phase_net_sharpe,04,0.00946478665700613
+fulltext_yoy_sector,phase_net_sharpe,05,-0.09664162037880483
+fulltext_yoy_sector,phase_net_sharpe,06,-0.07859593636019646
+fulltext_yoy_sector,phase_net_sharpe,07,0.05027933400945361
+fulltext_yoy_sector,phase_net_sharpe,08,0.011321981640007271
+fulltext_yoy_sector,phase_net_sharpe,09,-0.10276434462399299
+fulltext_yoy_sector,phase_net_sharpe,10,-0.21977275671030536
+fulltext_yoy_sector,phase_net_sharpe,11,-0.17026973320867198
+fulltext_yoy_sector,phase_net_sharpe,12,-0.20136711696526788
+fulltext_yoy_sector,phase_net_sharpe,13,-0.1551568290381885
+fulltext_yoy_sector,phase_net_sharpe,14,-0.24071361844911818
+fulltext_yoy_sector,phase_net_sharpe,15,-0.13800816701834265
+fulltext_yoy_sector,phase_net_sharpe,16,-0.23945635457592418
+fulltext_yoy_sector,phase_net_sharpe,17,-0.05682079223680699
+fulltext_yoy_sector,phase_net_sharpe,18,0.11151620600664869
+fulltext_yoy_sector,phase_net_sharpe,19,0.12546616151296353
+fulltext_yoy_sector,phase_net_sharpe,20,0.13520964877455632
+fulltext_yoy_sector,ic_t_newey_west,t_stat,0.5188050861350386
+fulltext_yoy_sector,yearly_ic,2019,0.017438978150454643
+fulltext_yoy_sector,yearly_ic,2020,0.018365168259737785
+fulltext_yoy_sector,yearly_ic,2021,-0.014631792579225526
+fulltext_yoy_sector,yearly_ic,2022,-0.020545000403640264
+fulltext_yoy_sector,yearly_ic,2023,0.033081007602013025
+fulltext_yoy_sector,yearly_ic,2024,0.018420758779870962
+fulltext_yoy_sector,yearly_ic,2025,-0.016417509368090326
+fulltext_yoy_sector,yearly_net_return,2019,0.013921576765175248
+fulltext_yoy_sector,yearly_net_return,2020,0.08267648379453263
+fulltext_yoy_sector,yearly_net_return,2021,-0.13737602585319197
+fulltext_yoy_sector,yearly_net_return,2022,-0.11583224277848747
+fulltext_yoy_sector,yearly_net_return,2023,0.16392613290765912
+fulltext_yoy_sector,yearly_net_return,2024,0.11954525334810073
+fulltext_yoy_sector,yearly_net_return,2025,0.01721659759164651
+fulltext_yoy_sector,sector_net_weight_mean,Communication Services,-0.009894161077089396
+fulltext_yoy_sector,sector_gross_weight_mean,Communication Services,0.07024162416618378
+fulltext_yoy_sector,sector_net_weight_mean,Consumer Discretionary,0.0019377611109756064
+fulltext_yoy_sector,sector_gross_weight_mean,Consumer Discretionary,0.18745638908878579
+fulltext_yoy_sector,sector_net_weight_mean,Consumer Staples,-0.012311133242917539
+fulltext_yoy_sector,sector_gross_weight_mean,Consumer Staples,0.0262304695753596
+fulltext_yoy_sector,sector_net_weight_mean,Energy,0.007978633865556263
+fulltext_yoy_sector,sector_gross_weight_mean,Energy,0.037360252064470634
+fulltext_yoy_sector,sector_net_weight_mean,Financials,0.01014516121320543
+fulltext_yoy_sector,sector_gross_weight_mean,Financials,0.31824834032066607
+fulltext_yoy_sector,sector_net_weight_mean,Health Care,-0.021158411209550313
+fulltext_yoy_sector,sector_gross_weight_mean,Health Care,0.1638603718040543
+fulltext_yoy_sector,sector_net_weight_mean,Industrials,0.012297188766143089
+fulltext_yoy_sector,sector_gross_weight_mean,Industrials,0.4351582180936242
+fulltext_yoy_sector,sector_net_weight_mean,Materials,0.005620345556098072
+fulltext_yoy_sector,sector_gross_weight_mean,Materials,0.23745197446972574
+fulltext_yoy_sector,sector_net_weight_mean,Real Estate,-0.0041805082234145086
+fulltext_yoy_sector,sector_gross_weight_mean,Real Estate,0.24900090272743325
+fulltext_yoy_sector,sector_net_weight_mean,Technology,-0.004577147156031419
+fulltext_yoy_sector,sector_gross_weight_mean,Technology,0.11675470770121868
+fulltext_yoy_sector,sector_net_weight_mean,Utilities,0.014142270397024714
+fulltext_yoy_sector,sector_gross_weight_mean,Utilities,0.15823674998847792
