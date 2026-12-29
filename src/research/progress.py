@@ -45,6 +45,7 @@ class ProgressTracker:
         self._console = console
         self._min_interval_s = float(min_interval_s)
         self._start = _now()
+        self._counted_elapsed = 0.0  # Elapsed time at the last item that did real work.
         self._last_print: float | None = None
         self._last_line_state: tuple[int, str] | None = None
         self._bar: Progress | None = None
@@ -54,13 +55,19 @@ class ProgressTracker:
         return _now() - self._start
 
     def eta_s(self) -> float | None:
-        """elapsed / completed * remaining; cached items are excluded from `completed`."""
+        """Average finished-item time x remaining, less time already spent on the current item.
+
+        Cached items are excluded. The average is frozen between items, otherwise the ETA would
+        climb while a long trial runs. An overdue item counts as about to finish.
+        """
         remaining = max(self.total - self.completed, 0)
         if remaining == 0:
             return 0.0
         if self.counted <= 0:
             return None
-        return self.elapsed_s() / self.counted * remaining
+        average = self._counted_elapsed / self.counted
+        in_progress = self.elapsed_s() - self._counted_elapsed
+        return max(average - in_progress, 0.0) + average * (remaining - 1)
 
     def eta_text(self) -> str:
         eta = self.eta_s()
@@ -76,6 +83,7 @@ class ProgressTracker:
         self.completed += int(n)
         if counted:
             self.counted += int(n)
+            self._counted_elapsed = self.elapsed_s()
         self._refresh(force=self.completed >= self.total)
 
     def update(self, *, status: str) -> None:

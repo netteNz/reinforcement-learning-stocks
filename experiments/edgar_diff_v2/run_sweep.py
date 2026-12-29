@@ -44,7 +44,7 @@ from experiments.edgar_diff_v2.spec import (  # noqa: E402
     SAME_SESSION_PANEL_FILE,
     EdgarDiffV2Spec,
     assemble_panel,
-    assert_committed,
+    assert_exclusions_committed,
     assert_preregistered,
 )
 from experiments.edgar_diff_v2.universe import TARGET_SIZE, run_universe  # noqa: E402
@@ -129,8 +129,15 @@ def make_context(args: argparse.Namespace) -> RunContext:
 
 
 def _check_exclusions_committed(ctx: RunContext) -> None:
-    if not ctx.test_run and ctx.excluded_path.exists():
-        assert_committed([ctx.excluded_path])
+    if not ctx.test_run:
+        assert_exclusions_committed()
+
+
+def _check_exclusions_applied(ctx: RunContext, filings: pd.DataFrame) -> None:
+    """The fetched data (and any panel built from it) must use the current exclusion list."""
+    excluded = set(fd.load_excluded(ctx.excluded_path)) & set(filings["accession"])
+    if excluded != set(filings.loc[filings["excluded"], "accession"]):
+        raise fd.FetchError("excluded_filings.csv changed since the fetch; rerun --stage fetch and score")
 
 
 def load_companies(ctx: RunContext) -> pd.DataFrame:
@@ -178,9 +185,7 @@ def stage_score(ctx: RunContext) -> None:
     expected = set(load_companies(ctx)["symbol"])
     if set(filings["symbol"]) != expected:
         raise fd.FetchError("Fetched symbols do not match this run's companies; rerun --stage fetch")
-    excluded = set(fd.load_excluded(ctx.excluded_path)) & set(filings["accession"])
-    if excluded != set(filings.loc[filings["excluded"], "accession"]):
-        raise fd.FetchError("excluded_filings.csv changed since the fetch; rerun --stage fetch")
+    _check_exclusions_applied(ctx, filings)
 
     prices = fd.load_prices(sorted(expected), art)
     trading_dates = pd.DatetimeIndex(sorted(pd.to_datetime(prices["timestamp"], utc=True).unique()))
@@ -361,6 +366,7 @@ def gpu_memory() -> str:
 def stage_sweep(ctx: RunContext) -> str:
     if not ctx.test_run:
         assert_preregistered()
+    _check_exclusions_applied(ctx, pd.read_parquet(ctx.artifacts_dir / fd.FILINGS_FILE))
     before = gpu_memory()
     spec = ctx.spec()
     if not ctx.test_run:

@@ -703,3 +703,89 @@ def test_funds_and_shells_are_not_operating_companies(sic, ok):
 
     company = {"sic": sic, "tickers": ["ABC"], "exchanges": ["NYSE"]}
     assert is_listed_operating_company(company, "ABC") is ok
+
+
+def test_committed_exclusion_list_cannot_go_missing(tmp_path: Path) -> None:
+    import subprocess
+
+    from experiments.edgar_diff_v2.spec import assert_exclusions_committed
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *identity, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    git("commit", "--allow-empty", "-m", "start")
+    assert_exclusions_committed(tmp_path, tmp_path)  # Never committed: optional.
+    path = tmp_path / "excluded_filings.csv"
+    path.write_text("accession,reason\na,b\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "exclude")
+    assert_exclusions_committed(tmp_path, tmp_path)
+    path.unlink()
+    with pytest.raises(RuntimeError, match="does not exist"):
+        assert_exclusions_committed(tmp_path, tmp_path)
+
+
+def test_sweep_refuses_a_panel_built_with_other_exclusions(tmp_path: Path) -> None:
+    from experiments.edgar_diff_v2 import run_sweep
+
+    ctx = run_sweep.RunContext(tmp_path, tmp_path, ("AAA",), 3, 1)
+    pd.DataFrame({"accession": ["x"], "excluded": [False]}).to_parquet(tmp_path / "filings.parquet")
+    pd.DataFrame({"accession": ["x"], "reason": ["bad"]}).to_csv(ctx.excluded_path, index=False)
+    with pytest.raises(run_sweep.fd.FetchError, match="changed since the fetch"):
+        run_sweep.stage_sweep(ctx)
+
+
+def test_near_empty_filing_leaves_the_cache(tmp_path: Path) -> None:
+    import os
+
+    from experiments.edgar_diff_v2 import fetch_data
+
+    filing = {"symbol": "AAA", "accession": "a-1", "accession_nodash": "a1"}
+    raw = fetch_data.raw_path(tmp_path, "AAA", "a1")
+    clean = tmp_path / fetch_data.clean_relpath("AAA", "a1")
+    for path in (raw, clean):
+        path.parent.mkdir(parents=True)
+        path.write_text("short page", encoding="utf-8")
+    os.utime(clean, (raw.stat().st_mtime + 5, raw.stat().st_mtime + 5))
+    timing, _ = fetch_data.clean_filings([filing], tmp_path)
+    assert [f.stage for f in timing.failures] == ["near_empty"]
+    assert not raw.exists() and not clean.exists()
+    assert raw.with_suffix(".near_empty").exists()
+
+
+def test_interrupted_download_cancels_the_queue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import time
+
+    from experiments.edgar_diff_v2 import fetch_data
+
+    started: list[str] = []
+
+    def slow(client, limiter, symbol, filing, artifacts_dir):
+        started.append(filing["accession"])
+        time.sleep(0.05)
+
+    def interrupt(self, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fetch_data, "fetch_raw_filing_html", slow)
+    monkeypatch.setattr("src.research.progress.ProgressTracker.update", interrupt)
+    filings = [
+        {"symbol": "AAA", "accession": str(i), "accession_nodash": str(i),
+         "filing_date": "2020-01-02", "primary_document": "d.htm"}
+        for i in range(200)
+    ]
+    with pytest.raises(KeyboardInterrupt):
+        fetch_data.download_filings(None, None, filings, tmp_path, workers=2)
+    assert len(started) < 50
+
+
+@pytest.mark.parametrize("extra", [[], ["--smoke"]])
+def test_run_experiment_cannot_overwrite_the_v2_leaderboard(monkeypatch: pytest.MonkeyPatch, extra) -> None:
+    from scripts import run_experiment
+
+    monkeypatch.setattr("sys.argv", ["run_experiment.py", "--exp", "edgar_diff_v2", "--merge-shards", *extra])
+    with pytest.raises(SystemExit) as stop:
+        run_experiment.main()
+    assert stop.value.code == 2

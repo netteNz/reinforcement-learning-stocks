@@ -97,3 +97,15 @@ def test_run_worker_output_is_unchanged(tmp_path: Path) -> None:
     direct = tmp_path / "direct.csv"
     pd.DataFrame(rows).to_csv(direct, index=False)
     assert shard.read_bytes() == direct.read_bytes()
+
+
+def test_eta_counts_down_while_a_long_item_runs(clock: _Clock) -> None:
+    with sweep_progress("desc", 3, console=Console(file=io.StringIO())) as tracker:
+        clock.now += 60.0
+        tracker.advance()
+        assert tracker.eta_s() == pytest.approx(120.0)
+        clock.now += 50.0
+        assert tracker.eta_s() == pytest.approx(70.0)
+        clock.now += 40.0  # Overdue: only the untouched item is left to estimate.
+        assert tracker.eta_s() == pytest.approx(60.0)
+        tracker.advance(2)

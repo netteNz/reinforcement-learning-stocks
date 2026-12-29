@@ -245,17 +245,22 @@ def download_filings(
         start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(fetch_one, f): f for f in pending}
-            for future in as_completed(futures):
-                f = futures[future]
-                try:
-                    timing.worker_s += future.result()
-                    timing.n_new += 1
-                except Exception as exc:
-                    timing.failures.append(
-                        Failure(f["symbol"], f["accession"], "download", _safe_error(exc))
-                    )
-                progress.update(status=f["symbol"])
-                progress.advance()
+            try:
+                for future in as_completed(futures):
+                    f = futures[future]
+                    try:
+                        timing.worker_s += future.result()
+                        timing.n_new += 1
+                    except Exception as exc:
+                        timing.failures.append(
+                            Failure(f["symbol"], f["accession"], "download", _safe_error(exc))
+                        )
+                    progress.update(status=f["symbol"])
+                    progress.advance()
+            except BaseException:
+                # Without this, Ctrl-C waits for every queued item to finish.
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
         timing.wall_s = time.perf_counter() - start
     return timing
 
@@ -296,23 +301,32 @@ def clean_filings(
             context = multiprocessing.get_context("spawn")
             with ProcessPoolExecutor(max_workers=min(workers, MAX_WORKERS), mp_context=context) as pool:
                 futures = {pool.submit(_clean_worker, task): f for f, task in pending}
-                for future in as_completed(futures):
-                    f = futures[future]
-                    try:
-                        n_chars[f["accession"]], seconds = future.result()
-                        timing.worker_s += seconds
-                        timing.n_new += 1
-                    except Exception as exc:
-                        timing.failures.append(
-                            Failure(f["symbol"], f["accession"], "clean", type(exc).__name__)
-                        )
-                    progress.update(status=f["symbol"])
-                    progress.advance()
+                try:
+                    for future in as_completed(futures):
+                        f = futures[future]
+                        try:
+                            n_chars[f["accession"]], seconds = future.result()
+                            timing.worker_s += seconds
+                            timing.n_new += 1
+                        except Exception as exc:
+                            timing.failures.append(
+                                Failure(f["symbol"], f["accession"], "clean", type(exc).__name__)
+                            )
+                        progress.update(status=f["symbol"])
+                        progress.advance()
+                except BaseException:
+                    # Without this, Ctrl-C waits for every queued item to finish.
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
         timing.wall_s = time.perf_counter() - start
 
     for f in filings:
         chars = n_chars.get(f["accession"])
         if chars is not None and chars < MIN_CLEAN_CHARS:
+            # Drop it from the cache so a rerun downloads it again; keep the page for inspection.
+            raw = raw_path(artifacts_dir, f["symbol"], f["accession_nodash"])
+            os.replace(raw, raw.with_suffix(".near_empty"))
+            (artifacts_dir / clean_relpath(f["symbol"], f["accession_nodash"])).unlink()
             timing.failures.append(
                 Failure(f["symbol"], f["accession"], "near_empty", f"{chars} chars < {MIN_CLEAN_CHARS}")
             )

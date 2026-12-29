@@ -32,12 +32,24 @@ SCORE_COLUMNS: dict[str, tuple[str, str]] = {
 _V1_NAMES = ("lex_tfidf_dist", "lex_risk_word_delta")  # The only names v1 assembly understands.
 
 
+def in_head(path: Path, root_dir: Path = ROOT_DIR) -> bool:
+    rel = path.relative_to(root_dir).as_posix()
+    return subprocess.run(
+        ["git", "cat-file", "-e", f"HEAD:{rel}"], cwd=root_dir, capture_output=True, check=False
+    ).returncode == 0
+
+
+def assert_exclusions_committed(exp_dir: Path = EXP_DIR, root_dir: Path = ROOT_DIR) -> None:
+    """The exclusion list is optional, but once committed it cannot be edited or go missing."""
+    path = exp_dir / "excluded_filings.csv"
+    if path.exists() or in_head(path, root_dir):
+        assert_committed([path], root_dir)
+
+
 def assert_preregistered(exp_dir: Path = EXP_DIR, root_dir: Path = ROOT_DIR) -> None:
     """Refuse to evaluate unless the pre-registration files are committed and unmodified."""
-    required = [exp_dir / "HYPOTHESIS.md", exp_dir / "universe.csv"]
-    if (exp_dir / "excluded_filings.csv").exists():
-        required.append(exp_dir / "excluded_filings.csv")
-    assert_committed(required, root_dir)
+    assert_committed([exp_dir / "HYPOTHESIS.md", exp_dir / "universe.csv"], root_dir)
+    assert_exclusions_committed(exp_dir, root_dir)
 
 
 def assert_committed(paths: list[Path], root_dir: Path = ROOT_DIR) -> None:
@@ -48,9 +60,8 @@ def assert_committed(paths: list[Path], root_dir: Path = ROOT_DIR) -> None:
         rel = path.relative_to(root_dir).as_posix()
         if not path.exists():
             raise RuntimeError(f"Refusing to run: {rel} does not exist")
-        in_head = git("cat-file", "-e", f"HEAD:{rel}").returncode == 0
         status = git("status", "--porcelain", "--", rel)
-        if not in_head or status.returncode != 0 or status.stdout.strip():
+        if not in_head(path, root_dir) or status.returncode != 0 or status.stdout.strip():
             raise RuntimeError(f"Refusing to run: {rel} must be committed and unmodified")
 
 
@@ -151,6 +162,8 @@ class EdgarDiffV2Spec:
 
     exp_id = "edgar_diff_v2"
     market = "stocks"
+    # run_experiment.py would count 3 trials in the DSR instead of 9, so it must not merge.
+    merge_script = "experiments/edgar_diff_v2/run_sweep.py"
 
     def __init__(
         self,
