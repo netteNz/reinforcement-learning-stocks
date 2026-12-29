@@ -140,8 +140,8 @@ def test_generate_live_snapshot_offline_end_to_end(tmp_path: Path) -> None:
     assert rankings["gross_leverage"] > 0.0
     assert any(r["action"] == 1 for r in rankings["rankings"])
     assert any(r["action"] == -1 for r in rankings["rankings"])
-    assert rankings["research_metrics"]["net_sharpe"] == pytest.approx(1.318, abs=1e-3)
-    assert rankings["research_metrics"]["net_sharpe_19bp"] == pytest.approx(1.063, abs=1e-3)
+    assert rankings["research_metrics"]["net_sharpe"] == pytest.approx(1.285, abs=1e-3)
+    assert rankings["research_metrics"]["net_sharpe_19bp"] == pytest.approx(1.030, abs=1e-3)
     assert rankings["research_metrics"]["mean_ic"] is None
     assert rankings["research_metrics"]["ic_ir"] is None
     assert rankings["research_metrics"]["dsr"] is None
@@ -304,8 +304,8 @@ def test_cross_venue_metrics_match_trial_name_only() -> None:
     assert cfg_primary.params["variant"] == cfg_other.params["variant"] == "carry_taker"
 
     m_primary = _load_cross_venue_metrics("b30_hedged_t3_vt15", cfg_primary, eligibility_verified=True)
-    assert m_primary["net_sharpe"] == pytest.approx(1.318, abs=1e-3)
-    assert m_primary["net_sharpe_19bp"] == pytest.approx(1.063, abs=1e-3)
+    assert m_primary["net_sharpe"] == pytest.approx(1.285, abs=1e-3)
+    assert m_primary["net_sharpe_19bp"] == pytest.approx(1.030, abs=1e-3)
     assert m_primary["mean_ic"] is None
     assert m_primary["ic_ir"] is None
     assert m_primary["dsr"] is None

@@ -31,7 +31,7 @@ def enforce_holdout_vault(
     `label_horizon_bars` dev rows of any symbol present in holdout (blocking archive-gap
     straddlers) — without dropping the rows themselves, so rolling feature warm-up into
     holdout remains contiguous and `len(dev_df) + len(holdout_df) == len(panel)`.
-    Defaults to 0 so direct diagnostic callers (e.g. `cross_venue_check.py`) stay unpurged.
+    Defaults to 0 so direct diagnostic callers stay unpurged unless they ask.
     """
     if label_horizon_bars < 0:
         raise ValueError(f"label_horizon_bars must be >= 0, got {label_horizon_bars}")

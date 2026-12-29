@@ -378,7 +378,7 @@ def test_enforce_holdout_vault_boundary_purge_and_straddler() -> None:
     # Remove GAP's last dev bar (dates[14]) so dates[13] is GAP's trailing dev row before holdout.
     panel = panel.loc[~((panel["symbol"] == "GAP") & (panel["timestamp"] == dates[14]))].reset_index(drop=True)
 
-    # Default label_horizon_bars=0 stays unpurged (preserves diagnostic callers like cross_venue_check.py).
+    # Default label_horizon_bars=0 stays unpurged (direct callers must ask for the purge).
     raw_dev, _ = enforce_holdout_vault(panel, cutoff)
     assert raw_dev["fwd_return"].notna().all()
 

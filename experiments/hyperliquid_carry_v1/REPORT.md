@@ -12,7 +12,8 @@
 ## Gate 1 Verdict
 
 - **HL-native signal (pre-registered): `FAIL`** — `hl_carry_basis_b30_t3_vt15` loses **`-0.488` Net SR** (`-30.8%` DD, Mean IC `+0.002`). **Do NOT trade Hyperliquid's own funding rank.**
-- **Cross-venue result (`Binance signal -> Hyperliquid execution`): promising, post hoc, below the `1.5` gate once Hyperliquid's own liquidity rule applies.** The original `+2.144` Net SR (`10 bp RT`) reproduces, but 28% of its coin-days fail this experiment's `$1M` volume / 30-bar rule. With the rule applied it is **`+1.318`** (`+1.063` at `19 bp RT`). It was never pre-registered. See section 7.
+- **Cross-venue result (`Binance signal -> Hyperliquid execution`): promising, post hoc, below the `1.5` gate once Hyperliquid's own liquidity rule applies.** The original `+2.144` Net SR (`10 bp RT`) reproduces, but 28% of its coin-days fail this experiment's `$1M` volume / 30-bar rule. With the rule applied it is **`+1.285`** (`+1.030` at `19 bp RT`), and **`+0.949`** one day late. It was never pre-registered. See sections 7 to 9.
+- **Access:** Hyperliquid's terms bar US residents from its site (section 9). Research only.
 
 ---
 
@@ -73,7 +74,9 @@ Year-by-year `hl_carry_b30_10bp`:
 
 ---
 
-## 4. Cross-Venue Oracle: Binance Signal → Hyperliquid Execution (US-Accessible!)
+## 4. Cross-Venue Oracle: Binance Signal → Hyperliquid Execution
+
+> This section first called Hyperliquid US-accessible. Its terms say otherwise: see section 9.
 
 Same exact overlapping universe, `b30_hedged_t3_vt15` executed on **Hyperliquid prices & Hyperliquid funding** using **Binance `data.binance.vision` scores only** (no Binance account or trades required; daily `klines` + `premiumIndexKlines` confirmed `200 OK` on `2026-12-26`):
 
@@ -133,10 +136,10 @@ Dev only (`< 2025-11-01`). Reproduce with `python -m experiments.hyperliquid_car
 | Case | Coin-days | Net SR `10 bp` | Net SR `19 bp` | Max DD `10 bp` |
 |---|---:|---:|---:|---:|
 | As reported in section 4 | `31,142` | `+2.144` | `+1.851` | `-17.1%` |
-| Look-ahead coin selection fixed | `31,523` | `+2.144` | `+1.851` | `-17.1%` |
-| **Hyperliquid eligibility applied** | `22,604` | **`+1.318`** | **`+1.063`** | `-14.4%` |
+| Look-ahead coin selection fixed | `31,523` | `+2.157` | `+1.865` | `-17.1%` |
+| **Hyperliquid eligibility applied** | `22,604` | **`+1.285`** | **`+1.030`** | `-14.4%` |
 
-> `+1.318` assumes trading at the UTC close, before the signal files are published. See [section 8](#8-execution-delay-2026-12-28): one day late it is `+1.066`, with a larger drawdown.
+> `+1.285` assumes trading at the UTC close, before the signal files are published. See [section 8](#8-execution-delay-2026-12-28): one day late it is `+0.949`, with a larger drawdown.
 
 Section 4 checked liquidity on Binance only. Of the `31,523` coin-days it could trade, `8,919` (28%) fail the rule the pre-registered test used: `7,817` have a 30-day average Hyperliquid volume under `$1M`, and `1,102` have under 30 bars of history. Costs were flat, so nothing charged for that illiquidity.
 
@@ -144,8 +147,8 @@ Section 4 checked liquidity on Binance only. Of the `31,523` coin-days it could 
 
 | Formula | Binance signal | Hyperliquid signal |
 |---|---:|---:|
-| `carry` | `+1.191` | `+0.044` |
-| `carry_basis` | `+0.855` | `-0.324` |
+| `carry` | `+1.163` | `+0.022` |
+| `carry_basis` | `+0.830` | `-0.343` |
 
 - The Binance signal's advantage is real in this window, not a product of different coins or dates.
 - `carry_taker` has no Hyperliquid equivalent, because that venue has no historical taker-flow data.
@@ -154,14 +157,29 @@ Section 4 checked liquidity on Binance only. Of the `31,523` coin-days it could 
 
 ## 8. Execution Delay (2026-12-28)
 
-Dev only (`< 2025-11-01`), descriptive. Same command and CSV as section 7 (cases `same_coin_days_delay_1d`, `_2d`). Binance `carry_taker` signal on Hyperliquid-eligible coin-days: the same scores and weights, with each coin's realized return taken 1 or 2 calendar days later. Vol targeting uses the shifted returns too.
+Dev only (`< 2025-11-01`), descriptive. Same command and CSV as section 7 (cases `same_coin_days_delay_1d`, `_2d`). Binance `carry_taker` signal on Hyperliquid-eligible coin-days: the same scores, with each coin's realized return taken 1 or 2 calendar days later. Vol targeting uses the shifted returns too, but only those already known when the signal is computed.
 
 | Trade timing | Net SR `10 bp` | Net SR `19 bp` | Max DD `10 bp` | Max DD `19 bp` |
 |---|---:|---:|---:|---:|
-| At the close (section 7) | `+1.318` | `+1.063` | `-14.4%` | `-15.9%` |
-| 1 day late | `+1.066` | `+0.814` | `-23.6%` | `-25.2%` |
-| 2 days late | `+0.930` | `+0.678` | `-24.4%` | `-26.4%` |
+| At the close (section 7) | `+1.285` | `+1.030` | `-14.4%` | `-15.9%` |
+| 1 day late | `+0.949` | `+0.699` | `-24.3%` | `-26.0%` |
+| 2 days late | `+0.758` | `+0.510` | `-26.1%` | `-28.5%` |
 
 - The published result trades at the UTC close, but Binance Vision published the last five days' files (checked 2026-12-28) about 8-11 hours after it.
 - The real delay is under a day, so the 1-day case is a conservative benchmark. It is not an estimate of the executable result.
 - The forward test that measures the actual delay cost is pre-registered in `FORWARD_TEST.md`.
+
+## 9. Corrections (2026-12-29)
+
+Sections 7 and 8 now show corrected figures. Section 4 keeps the numbers as first published.
+
+- **Delayed cases sized positions with a return not yet known.** The vol target for day D used the return that ends one day after the signal is computed (two days after, in the 2-day case). These cases now skip the latest 1 or 2 returns.
+- **The last dev day was priced with a holdout close.** Returns for 2025-10-31 exit at the 2025-11-01 close. That day is now blank, so each case has one day less.
+
+| Binance `carry_taker`, net SR | Before, `10 bp` / `19 bp` | After, `10 bp` / `19 bp` |
+|---|---:|---:|
+| At the close | `+1.318` / `+1.063` | `+1.285` / `+1.030` |
+| 1 day late | `+1.066` / `+0.814` | `+0.949` / `+0.699` |
+| 2 days late | `+0.930` / `+0.678` | `+0.758` / `+0.510` |
+
+**US access.** Hyperliquid's [terms of use](https://app.hyperliquid.xyz/terms) (last updated June 15, 2026, read 2026-12-29) say in 1.6 that the site is not available to people who live or are located in the United States, and 3.1.5 bars VPNs and similar ways around that. They also say the site is not the only way to reach the network. Whether direct access is lawful for a US person was not established. Treat this strategy as research only.
