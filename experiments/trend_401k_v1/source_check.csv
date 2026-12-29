@@ -1,0 +1,5 @@
+source,rule,rule_irr,plain_irr,held_irr,rule_drop,plain_drop,held_drop,beats_plain,beats_holding
+French market,fixed,0.077793,0.073776,0.090808,-0.151788,-0.2538,-0.393094,True,False
+French market,learned,0.073772,0.071379,0.090808,-0.162753,-0.224573,-0.393094,False,False
+VTSMX/VTI fund,fixed,0.082487,0.072506,0.089281,-0.147991,-0.25852,-0.400643,True,True
+VTSMX/VTI fund,learned,0.074185,0.07019,0.089281,-0.159482,-0.228927,-0.400643,True,False

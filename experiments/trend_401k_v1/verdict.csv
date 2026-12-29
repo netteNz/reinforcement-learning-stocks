@@ -1,0 +1,3 @@
+rule,us_older,us_recent,foreign_passes,foreign_markets,pass
+fixed,False,False,2,7,False
+learned,False,False,1,7,False
