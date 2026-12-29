@@ -34,7 +34,7 @@ python -m pip install -r requirements.txt -r requirements-research.txt
 | Live Carry Oracle & Export | **Merged** (`PR #9` `09eee03`) | v2 weight export contract + `scripts/live_carry_snapshot.py`: Hyperliquid 30d `$1M`/30-bar rule, strict JSON `null`s, `rule_version` paper log, honest cross-venue `research_metrics`. **Fails closed:** a failed Binance or Hyperliquid download, a partly published day, or a missing `BTC` hedge stops the run before anything is written. |
 | TradeView Carry Book UI | **Merged & Live on Pi** (`trading-dashboard` `PR #3`) | `GET /api/rankings`, `RESEARCH ONLY` Carry Book, 3-state `1D` markers, `text-muted` contrast, single-row toolbar. Pi currently holds pre-fix `12-26` v1 export (`4` ineligible 30d legs, mislabeled `1.698` Sharpe) pending review & sync. |
 | Forward Paper Test | **Running (manual)** | `python scripts/run_daily_carry.py` logs the book, scores it at the Hyperliquid prices available when it was logged, and syncs it to the Pi if `CARRY_SYNC_TARGET` is set. Run it by hand each day after about 12:30 UTC. Rules are frozen in `experiments/hyperliquid_carry_v1/FORWARD_TEST.md`. Paper only. |
-| Phase 4 Scale-Out | **Queued** | **4A:** `4h` carry bucketing + GPU XGBoost ranker (`RTX 5070 Ti`). **4B** closed the EDGAR track, so **4C** is skipped. |
+| `crypto_carry_4h_v1` (Phase 4A) | **NO-GO — learned ranking CLOSED** | 603 perps, 4h features, one decision a day: `xgb_rank` `Net SR +0.117`, `DSR(36) 0.028`, 4 of 6 gates failed; fixed-formula control `+1.253`. |
 
 ## Key Features
 
@@ -73,5 +73,6 @@ streamlit run src/dashboard/main.py
 - **`experiments/crypto_carry_v3/REPORT.md`** — Causal `BTC`-beta hedge dev results (`b30_hedged_t3_vt15`)
 - **`experiments/edgar_diff_v1/REPORT.md`** — 25-stock 3-layer EDGAR pilot results & breadth diagnosis
 - **`experiments/edgar_diff_v2/REPORT.md`** — 150-stock lexical breadth test that closed the EDGAR track
+- **`experiments/crypto_carry_4h_v1/REPORT.md`** — 4h-feature ranker test that closed learned ranking for crypto carry
 - **`experiments/edgar_diff_v1/HYPOTHESIS.md`** — Pinned Track 2 design and pre-run decisions
 - **`CLAUDE.md`** — Development guide, setup, conventions, and workflows

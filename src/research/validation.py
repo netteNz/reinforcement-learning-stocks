@@ -195,6 +195,7 @@ def long_short_bucket_metrics(
     beta_hedge_symbol: str | None = None,
     beta_hedge_cap: float = 0.75,
     *,
+    vol_target_lag: int = 0,
     return_weights: bool = False,
     include_live_bar: bool = False,
 ) -> dict[str, float] | tuple[dict[str, float], pd.DataFrame]:
@@ -205,6 +206,7 @@ def long_short_bucket_metrics(
       - `long_block_col`: boolean flag excluding distressed symbols from the long bucket only
       - `tranche_days`: overlapping H-day tranche weight averaging (eliminates rebalance-phase luck)
       - `target_vol_ann`: strictly lagged trailing-window portfolio vol-targeting (capped at 1.0x)
+      - `vol_target_lag`: also ignore the latest L period returns (not yet known at decision time)
       - `beta_col` + `beta_hedge_symbol`: causal ex-ante beta hedge overlay (capped at +/-beta_hedge_cap)
       - `return_weights`: when True, returns `(metrics_dict, weights_df)` with post-tranche,
         post-hedge, post-vol-target weights and realized period net returns
@@ -224,6 +226,8 @@ def long_short_bucket_metrics(
         raise ValueError(f"tranche_days must be >= 1, got {tranche_days}")
     if beta_hedge_cap < 0.0:
         raise ValueError(f"beta_hedge_cap must be >= 0, got {beta_hedge_cap}")
+    if vol_target_lag < 0:
+        raise ValueError(f"vol_target_lag must be >= 0, got {vol_target_lag}")
     cost_rate = (fee_bps + spread_bps) / 10_000.0
     prev_weights: dict[str, float] = {}
     prev_ts: pd.Timestamp | None = None
@@ -325,8 +329,10 @@ def long_short_bucket_metrics(
                 tranche_weights[beta_hedge_symbol] = tranche_weights.get(beta_hedge_symbol, 0.0) + hedge_w
 
         # Strictly lagged portfolio vol-target (uses ONLY unscaled returns from <= t-1).
-        if target_daily_vol is not None and len(unscaled_rets) >= vol_target_window:
-            realized_vol = float(np.std(unscaled_rets[-vol_target_window:], ddof=1))
+        n_known = len(unscaled_rets) - vol_target_lag
+        if target_daily_vol is not None and n_known >= vol_target_window:
+            known = unscaled_rets[n_known - vol_target_window : n_known]
+            realized_vol = float(np.std(known, ddof=1))
             scale = min(1.0, target_daily_vol / realized_vol) if realized_vol > 1e-12 else 1.0
         else:
             scale = 1.0
@@ -478,3 +484,18 @@ def deflated_sharpe_ratio(
     z = (sharpe - sr_star) / sr_std
     prob = float(stats.norm.cdf(z))
     return float(np.clip(prob, 0.0, 1.0)) if np.isfinite(prob) else 0.0
+
+
+def newey_west_t(series: pd.Series, lags: int = 21) -> float:
+    """t-stat of the mean with Bartlett-weighted autocovariances; NaN when undefined."""
+    x = series.to_numpy(dtype=np.float64)
+    n = len(x)
+    if n < 2:
+        return float("nan")
+    e = x - x.mean()
+    variance = float(e @ e) / n
+    for lag in range(1, min(lags, n - 1) + 1):
+        variance += 2.0 * (1.0 - lag / (lags + 1.0)) * float(e[lag:] @ e[:-lag]) / n
+    if not variance > 0.0:
+        return float("nan")
+    return float(x.mean() / np.sqrt(variance / n))

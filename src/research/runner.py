@@ -95,7 +95,9 @@ def evaluate_config(
     dev_X = spec.compute_features(dev_df, config)
     dev_y = dev_df["fwd_return"].astype(float)
 
-    min_train = 15 if smoke else 30
+    min_train = config.min_train_periods
+    if min_train is None:
+        min_train = 15 if smoke else 30
     splits = purged_walk_forward_splits(
         dev_df["timestamp"],
         n_splits=config.n_splits,
@@ -171,6 +173,7 @@ def evaluate_config(
             long_block_col=config.long_block_col,
             tranche_days=config.tranche_days,
             target_vol_ann=config.target_vol_ann,
+            vol_target_lag=config.vol_target_lag,
             beta_col=config.beta_col,
             beta_hedge_symbol=config.beta_hedge_symbol,
             beta_hedge_cap=config.beta_hedge_cap,
@@ -197,6 +200,7 @@ def evaluate_config(
         long_block_col=config.long_block_col,
         tranche_days=config.tranche_days,
         target_vol_ann=config.target_vol_ann,
+        vol_target_lag=config.vol_target_lag,
         beta_col=config.beta_col,
         beta_hedge_symbol=config.beta_hedge_symbol,
         beta_hedge_cap=config.beta_hedge_cap,
@@ -227,6 +231,8 @@ def evaluate_config(
         "purge_bars": config.purge_bars,
         "embargo_bars": config.embargo_bars,
         "n_splits": config.n_splits,
+        "min_train_periods": min_train,
+        "vol_target_lag": config.vol_target_lag,
         "top_frac": config.top_frac,
         "fee_bps": config.fee_bps,
         "spread_bps": config.spread_bps,
@@ -354,6 +360,7 @@ def _export_panel_to_dashboard(
         long_block_col=config.long_block_col,
         tranche_days=config.tranche_days,
         target_vol_ann=config.target_vol_ann,
+        vol_target_lag=config.vol_target_lag,
         beta_col=config.beta_col,
         beta_hedge_symbol=config.beta_hedge_symbol,
         beta_hedge_cap=config.beta_hedge_cap,
