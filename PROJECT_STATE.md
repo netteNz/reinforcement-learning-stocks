@@ -1,6 +1,6 @@
 # Project State: Reinforcement Learning Stocks
 **Date:** December 28, 2026 (historical sections below: May–December 27, 2026)  
-**Phase:** Isolated Cross-Sectional Research — Carry v3 Merged, Live Cross-Venue Oracle & TradeView Carry Book Deployed; Phase 4 Queued
+**Phase:** Isolated Cross-Sectional Research — Forward Paper Test Running; Phase 4 Finished (All Negative)
 
 ---
 
@@ -20,7 +20,7 @@
 ### Open Items & Phase 4 Queue (Ordered)
 1. **Now: forward paper test.** `python scripts/run_daily_carry.py` logs the book, scores it at the Hyperliquid prices available when it was logged, and syncs it to the Pi if `CARRY_SYNC_TARGET` is set. Run it by hand each day after about 12:30 UTC. Rules are frozen in `experiments/hyperliquid_carry_v1/FORWARD_TEST.md`. Paper only.
 2. **Review & sync refreshed Carry Book to Pi:** Compare old v1 vs new `hl_elig_30d_1m_v2` `2026-12-26` books before syncing to Pi (currently Pi sync is OFF); optional compact `1D` marker labels in `trading-dashboard/frontend/src/lib/bars.js`.
-3. **Phase 4A (local RTX 5070 Ti):** Patch `experiments/crypto_carry_v1/fetch_data.py` (`parse_*_csv_bytes`) for true `4h` bucketing + GPU `xgboost` ranker (`device="cuda"`, `rank:pairwise`/`rank:ndcg`).
+3. **Phase 4A: done, negative.** `crypto_carry_4h_v1` (4h features, one decision a day, 604 coins): `xgb_rank` `Net SR +0.119`, `Max DD -32.2%`, `DSR(36) 0.028`, 5 of 6 gates failed; fixed-formula control `+1.253` on the same coins and prices. Learned ranking for crypto carry is **CLOSED**. The control is descriptive only; the forward test does not change. See `experiments/crypto_carry_4h_v1/REPORT.md`.
 4. **Phase 4B: done, negative.** `edgar_diff_v2` closed the EDGAR track (see above).
 5. **Phase 4C: skipped** under the 4B pre-registered decision rule.
 
