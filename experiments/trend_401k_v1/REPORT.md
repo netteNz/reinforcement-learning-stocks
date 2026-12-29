@@ -19,7 +19,10 @@ Yearly return on contributions, with the worst drop in brackets. "Plain" is the 
 | 1993 to 2026 | `fixed` | 7.78% (-15.2%) | 7.38% (-25.4%) | 9.08% (-39.3%) |
 | 1993 to 2026 | `learned` | 7.38% (-16.3%) | 7.14% (-22.5%) | 9.08% (-39.3%) |
 
-- Drops exclude contributions. No comparison's 95% interval excludes zero, in any market.
+- Drops exclude contributions.
+- **The 95% intervals do not measure the pass rule.** They cover the yearly growth gap without contributions, and none excludes
+  zero in any market. The pass rule uses the return on contributions, which has no interval here. The two can disagree: for
+  `fixed` against the plain mix in 1938 to 1993, the growth gap is -0.30 points a year and the contribution gap is +0.03.
 - 80/20 also fails for both rules.
 - Over rolling 10-year windows `fixed` beat the plain mix in 62% and holding in 25%. Over 15 years: 68% and 34%.
   These rates only describe the history. The windows overlap, so they are not independent tests and carry no significance.
