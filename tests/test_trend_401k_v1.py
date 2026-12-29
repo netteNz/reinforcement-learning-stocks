@@ -141,6 +141,8 @@ def test_full_run_on_made_up_markets() -> None:
     assert table[["rule_irr", "other_irr", "rule_drop", "other_drop"]].notna().all().all()
     assert out["choices"]["year"].tolist() == list(range(1947, 2027))
     assert (table["hindsight_stocks"].dropna() <= 1.0).all()
+    assert set(out["windows"]["rule"]) == {"fixed", "learned"}
+    assert {"rule_irr", "plain_irr", "held_irr"} <= set(out["windows"].columns)
 
 
 def test_monthly_tbill_return_is_preserved() -> None:

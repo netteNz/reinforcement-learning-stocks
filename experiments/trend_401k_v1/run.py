@@ -78,9 +78,9 @@ def windows(frame: pd.DataFrame, sleeve: pd.Series, k: dict[int, float], cpi: pd
         for y in range(first, max(january) - years + 1):
             a, b = january[y], january[y + years]
             irr = {
-                "rule": st.run_account(sleeve, frame["bonds"], w, cpi, a, b).irr,
-                "plain": st.run_account(frame["stock"], frame["bonds"], {i: w * v for i, v in k.items()}, cpi, a, b).irr,
-                "held": st.run_account(frame["stock"], frame["bonds"], w, cpi, a, b).irr,
+                "rule_irr": st.run_account(sleeve, frame["bonds"], w, cpi, a, b).irr,
+                "plain_irr": st.run_account(frame["stock"], frame["bonds"], {i: w * v for i, v in k.items()}, cpi, a, b).irr,
+                "held_irr": st.run_account(frame["stock"], frame["bonds"], w, cpi, a, b).irr,
             }
             rows.append({"years": years, "start_year": y, **irr})
     return rows
