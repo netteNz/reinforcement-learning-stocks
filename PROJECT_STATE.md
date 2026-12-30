@@ -1,10 +1,17 @@
 # Project State: Reinforcement Learning Stocks
-**Date:** December 28, 2026 (historical sections below: May–December 27, 2026)  
-**Phase:** Isolated Cross-Sectional Research — Forward Paper Test Running; Phase 4 Finished (All Negative)
+**Date:** December 30, 2026 (historical sections below: May–December 28, 2026)  
+**Phase:** Isolated Cross-Sectional Research — Forward Paper Test Active (`t_0` Logged); Phase 4 & `okx_carry_oracle_v1` Closed (All Negative)
 
 ---
 
-## STATUS & DIRECTION ADDENDUM — 2026-12-28 (current)
+## STATUS & DIRECTION ADDENDUM — 2026-12-30 (current)
+
+- **Forward paper test started (`t_0` logged `2026-12-30`):** `data/paper_logs/hyperliquid_carry_v1.jsonl` captured its first price-stamped usable book (`as_of_utc: 2026-12-29T00:00:00Z`, `prices_at_utc: 2026-12-30T19:46:30Z`, `13` legs, `39` HL marks, `0` missing marks). Pi Carry Book synced atomically (`28` files replaced, `2` stock files untouched, remote `rankings_latest.json` verified at `2026-12-29T00:00:00Z`, `hl_elig_30d_1m_v2`, `net_sharpe: 1.2849`, `26` coins); `CARRY_SYNC_TARGET` configured in `.env`.
+- **`okx_carry_oracle_v1` (zero-lag OKX signal check, CLOSED negative, `1/3` gates, `experiments/okx_carry_oracle_v1/REPORT.md`):** `43/56` symbols (`40,944` rows, `2023-03-01..2025-10-31`, `100%` funding/basis coverage except `99.9%` `TIA`, holdout never downloaded). On matched 3-way HL-eligible coin-days (`36` coins, `885` dev days, `2025-10-31` purged): `okx carry` (`0d`) printed **`+1.385` Net SR @ `10bp`** (`+1.126` @ `19bp`, `-18.3%` DD **PASS**) vs `1d`-delayed Binance Vision `carry_taker` `+0.859` (`+0.604` @ `19bp`), outperforming in all 3 years individually — but failed Gate 1 (`NW-t +0.95 < 1.50`, `DSR(38) 0.4659`) and Gate 3 (`2023` `-0.579`). Offshore real-time REST oracle search is **CLOSED**; `hl_elig_30d_1m_v2` stays unchanged.
+
+---
+
+## STATUS & DIRECTION ADDENDUM — 2026-12-28 (superseded above)
 
 - **Legacy RL / Production Gate (Unchanged):** `0` tickers are `production_ready: true` in `staging/models/ensemble_config.json`; single-stock PPO training and daily price-signal search remain **CLOSED**.
 - **Completed / Merged on `main`:**
