@@ -2,7 +2,7 @@
 
 **Verdict: FAIL (`1/3` pre-registered gates). Closed 2026-12-30; keep the frozen `hl_elig_30d_1m_v2` forward paper test unchanged.** OKX `0d` `carry` recovered `+0.526` Sharpe over `1d`-delayed Binance Vision `carry_taker` on identical HL-eligible coin-days and cut `19 bp` max drawdown from `-26.8%` to `-18.3%`, but over `884` dev days the gain is not statistically separable (`NW-t = +0.95 < 1.50`, `DSR(38) = 0.4659`) and `2023` was negative (`-0.579`).
 
-Rules were pre-registered in `HYPOTHESIS.md` before fetching real data. Holdout (`>= 2025-11-01`) was never downloaded.
+Rules were pre-registered in `HYPOTHESIS.md` before fetching real data. Holdout prices (`>= 2025-11-01`) were never used; `2025-11-01` funding settlements included in the `2025-10` monthly archive were purged post-review (see Post-Run Corrections).
 
 ## 1. Walk-Forward Dev Leaderboard (`leaderboard.csv`, `10 bp` RT, `n_splits=4`)
 
@@ -22,14 +22,14 @@ Rules were pre-registered in `HYPOTHESIS.md` before fetching real data. Holdout 
 | `10bp` | `binance` | `carry_taker` | `+0.0329` | `+1.291` | `-18.0%` | `+70.3%` | `-0.013` | `0.4458` | `+1.23` |
 | `10bp` | `binance` | `carry` | `+0.0357` | `+0.823` | `-26.5%` | `+39.1%` | `-0.000` | `0.1792` | `-0.07` |
 | `10bp` | `binance` | `carry_basis` | `+0.0324` | `+0.762` | `-23.1%` | `+35.2%` | `-0.004` | `0.1591` | `-0.26` |
-| `10bp` | `binance_delay_1d` | `carry_taker` | `+0.0329` | `+0.859` | `-25.3%` | `+41.7%` | `-0.025` | `0.2007` | `-` |
-| `10bp` | `binance_delay_1d` | `carry_basis` | `+0.0324` | `+0.361` | `-29.3%` | `+12.8%` | `-0.021` | `0.0536` | `-1.38` |
+| `10bp` | `binance_delay_1d` | `carry_taker` | `+0.0273` | `+0.859` | `-25.3%` | `+41.7%` | `-0.025` | `0.2007` | `-` |
+| `10bp` | `binance_delay_1d` | `carry_basis` | `+0.0245` | `+0.361` | `-29.3%` | `+12.8%` | `-0.021` | `0.0536` | `-1.38` |
 | `10bp` | `hyperliquid` | `carry` | `-0.0032` | `-0.284` | `-30.6%` | `-14.4%` | `-0.025` | `0.0045` | `-1.76` |
 | `10bp` | `hyperliquid` | `carry_basis` | `-0.0016` | `-0.553` | `-36.9%` | `-23.4%` | `-0.026` | `0.0012` | `-2.02` |
 | `19bp` | **`okx`** | **`carry`** | **`+0.0252`** | **`+1.126`** | **`-18.3%`** | **`+59.8%`** | `-0.016` | `0.3220` | **`+0.94`** |
 | `19bp` | `okx` | `carry_basis` | `+0.0165` | `+0.633` | `-17.8%` | `+26.9%` | `-0.021` | `0.1157` | `-0.02` |
 | `19bp` | `binance` | `carry_taker` | `+0.0329` | `+1.035` | `-19.4%` | `+52.0%` | `-0.013` | `0.2938` | `+1.25` |
-| `19bp` | `binance_delay_1d` | `carry_taker` | `+0.0329` | `+0.604` | `-26.8%` | `+26.1%` | `-0.025` | `0.1088` | `-` |
+| `19bp` | `binance_delay_1d` | `carry_taker` | `+0.0273` | `+0.604` | `-26.8%` | `+26.1%` | `-0.025` | `0.1088` | `-` |
 | `19bp` | `hyperliquid` | `carry` | `-0.0032` | `-0.547` | `-37.3%` | `-23.4%` | `-0.025` | `0.0013` | `-1.73` |
 
 `binance_delay_1d` has `884` days; paired Newey-West `t` (`21` lags) aligns series on `exec_timestamp = signal_timestamp + delay_days`.
@@ -70,17 +70,20 @@ Rules were pre-registered in `HYPOTHESIS.md` before fetching real data. Holdout 
 
 ## What It Means
 - **The economic latency story holds directionally:** institutional funding (`OKX` `+1.385`, `BN` `+1.291`) works where Hyperliquid-native funding fails (`-0.284`, `IC -0.0032`). `okx carry` beat `1d`-delayed Binance Vision `carry_taker` in all three calendar years (`+0.44` to `+0.81` SR higher each year) and at both cost tiers (`+0.526` SR @ `10bp`, `+0.523` SR @ `19bp`).
-- **Historical dev breadth/duration cannot prove the gap:** over `884` days with fat tails (kurtosis `15.8`), `SE(delta SR) ~ 0.55`, so even un-delayed `0d` Binance `carry_taker` vs `1d`-delayed Binance `carry_taker` only hits `NW-t = +1.23`. Across `38` cumulative carry trials, `DSR(38) = 0.4659` falls well short of significance.
+- **Historical dev breadth/duration cannot prove the gap:** over `884` days with fat tails (matched `okx carry` kurtosis `16.0`, `leaderboard.csv` `15.76`), `SE(delta SR) ~ 0.55`, so even un-delayed `0d` Binance `carry_taker` vs `1d`-delayed Binance `carry_taker` only hits `NW-t = +1.23`. Across `38` cumulative carry trials, `DSR(38) = 0.4659` falls well short of significance.
 - **No goalpost-moving:** closing offshore real-time REST oracle search leaves `hl_elig_30d_1m_v2` unchanged; only forward paper calendar time (`scripts/run_daily_carry.py`, measuring real `executable - model` delay cost) adds new out-of-sample degrees of freedom.
 
 ## Data & Alignment Checks
 - Stage 0 `--probe` (US IP, zero blocks): `market/history-candles (bar=1Dutc)`, `history-mark-price-candles`, `history-index-candles`, `public/funding-rate-history`, and `market-data-history?module=3` (`2024-06` ZIP) all returned `OK`.
 - `bar=1Dutc` `BTC-USDT-SWAP` daily return lag-0 correlation (`N = 39`, `2024-06`): **`+0.9999` vs Binance**, **`+0.9990` vs Hyperliquid** (`±1d` lags `-0.16..-0.18`).
 - In the calm `2024-06` probe window (`N = 32`), BTC `funding_1d` vs BN showed `-0.517` (`MAE 1.86 bps/d`) because Binance BTC funding sat near its flat `+1 bp / 8h` interest-rate clamp while OKX moved sub-bp around it. Across all `19,967` matched coin-days, `okx vs bn (carry)` Spearman correlation is **`+0.5581`**.
-- Stage 1 full fetch (`2023-03-01..2025-10-31`): **`43/56` symbols** (`40,944` rows), **`100.0%` basis**, **`100.0%` funding** (`99.9%` on `TIA-USD`), **`100.0%` forward funding**, all from `mdh_monthly`. `13` symbols skipped cleanly (`EOS`, `FTM`, `FTT`, `LUNA2`, `MATIC`, `MKR`, `OCEAN`, `OMG`, `RNDR`, `SEI`, `SRM`, `VET`, `WAVES`). Holdout (`>= 2025-11-01`) never downloaded.
+- Stage 1 full fetch (`2023-03-01..2025-10-31`): **`43/56` symbols** (`40,944` rows), **`100.0%` basis**, **`100.0%` funding** (`99.9%` on `TIA-USD`), **`100.0%` forward funding**, all from `mdh_monthly`. `13` symbols skipped cleanly (`EOS`, `FTM`, `FTT`, `LUNA2`, `MATIC`, `MKR`, `OCEAN`, `OMG`, `RNDR`, `SEI`, `SRM`, `VET`, `WAVES`).
 
-## Post-Run Correction
-The initial run of `compare_oracles.py` merged `CryptoCarryV3Spec` scores onto `hl_panel` for `Operational Universe` `binance` / `binance_delay_1d` without masking by Hyperliquid's `$1M` 30d ADV / 30-bar rule (reproducing the un-gated `+2.157` figure from `hyperliquid_carry_v1`). Added `mask_bn_to_hl_eligibility` (plus unit test) and re-scored locally: `Operational Universe` `binance carry_taker` now matches `hyperliquid_carry_v1` (`+1.284` `0d` / `+0.951` `1d`-delayed @ `10bp`). **Matched 3-Way and `gates.csv` were already HL-eligible and did not change.**
+## Post-Run Corrections
+1. **`op_bn` Hyperliquid-eligibility mask (`compare_oracles.py`):** Initial run merged `CryptoCarryV3Spec` scores onto `hl_panel` without masking by Hyperliquid's `$1M` 30d ADV / 30-bar rule (reproducing the un-gated `fixed` `+2.157` figure from `hyperliquid_carry_v1`). Added `mask_bn_to_hl_eligibility` (plus duplicate-index-safe sorting and unit tests) and re-scored locally: `Operational Universe` `binance carry_taker` is `+1.284` `0d` / `+0.951` `1d`-delayed @ `10bp` (vs `cross_venue_check.csv` `+1.285` / `+0.949`, which used an `inner` merge that dropped `22` HL symbols). **Matched 3-Way and `gates.csv` were already HL-eligible and did not change.**
+2. **Boundary holdout funding purge & delayed Rank IC (adversarial review fixes):**
+   - `fetch_data.py` now clamps `after_ms` to `end_ts + 1h`, filters `mark_df`/`index_df` to `[start_ts, end_ts]`, clamps `_fetch_funding_history_api` to `< HOLDOUT_START`, drops settlements `>= HOLDOUT_START` before aggregation, asserts `2025-10-31` `fwd_funding_1d` is all-`NaN`, uses per-month locks without caching transient failures, checks missing days for Tiers 2-3 while keeping realized tiers ahead of Tier 4, guards JSON/archive parsing, and fails closed on per-symbol errors unless `--allow-partial`. All `43` `2025-10-31` `fwd_funding_1d` rows were purged from the cached local parquet (they were never read by `merge_okx_onto_hl` or any metric).
+   - `compare_oracles.py` now shifts `fwd_return` by `-delay_days` before computing Rank IC for `binance_delay_1d` (`matched carry_taker`: `+0.0329 -> +0.0273`, `carry_basis`: `+0.0324 -> +0.0245`). No gate or verdict changed.
 
 Reproduce:
 ```powershell

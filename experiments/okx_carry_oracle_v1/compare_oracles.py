@@ -161,22 +161,24 @@ def mask_bn_to_hl_eligibility(hl_panel: pd.DataFrame, bn_scores: pd.DataFrame) -
     Unscored rows stay in the returned frame so rolling-off 3d tranches continue earning
     real Hyperliquid `realized_return` and `btc_beta_30d`.
     """
-    ordered = hl_panel.sort_values(["symbol", "timestamp"], kind="mergesort")
+    base = hl_panel.reset_index(drop=True).copy()
+    base["_orig_pos"] = np.arange(len(base), dtype=np.int64)
+    ordered = base.sort_values(["symbol", "timestamp"], kind="mergesort")
     grp = ordered.groupby("symbol", sort=False)
     hl_bar_num = grp.cumcount() + 1
     hl_qvol_30d = grp["quote_volume"].transform(
         lambda s: pd.to_numeric(s, errors="coerce").rolling(30, min_periods=30).mean()
     )
-    hl_eligible = (
-        (hl_bar_num >= MIN_PRIOR_BARS) & (hl_qvol_30d >= MIN_AVG_QUOTE_VOL_30D)
-    ).reindex(hl_panel.index, fill_value=False)
+    hl_elig = (hl_bar_num >= MIN_PRIOR_BARS) & (hl_qvol_30d >= MIN_AVG_QUOTE_VOL_30D)
+    elig_map = pd.DataFrame({"_orig_pos": ordered["_orig_pos"].to_numpy(), "_hl_eligible": hl_elig.to_numpy()})
 
-    op_bn = hl_panel.merge(bn_scores, on=KEYS, how="left", validate="one_to_one")
+    op_bn = base.merge(elig_map, on="_orig_pos", how="left", validate="one_to_one").drop(columns=["_orig_pos"])
+    op_bn = op_bn.merge(bn_scores, on=KEYS, how="left", validate="one_to_one")
     bn_cols = [c for c in BN_VARIANTS if c in op_bn.columns]
     if bn_cols:
-        mask = pd.Series(hl_eligible.to_numpy(), index=op_bn.index)
+        mask = op_bn["_hl_eligible"].fillna(False)
         op_bn[bn_cols] = op_bn[bn_cols].where(mask)
-    return op_bn
+    return op_bn.drop(columns=["_hl_eligible"])
 
 
 def _prepare_bn_full_panel(bn_raw: pd.DataFrame) -> pd.DataFrame:
@@ -244,8 +246,16 @@ def _evaluate_one_job(
         return_weights=True,
     )
     port_rets = extract_portfolio_returns(weights_df, delay_days=delay_days)
-    # Cross-sectional Rank IC always uses unshifted `fwd_return` (never `realized_return`).
-    ic = cross_sectional_rank_ic(panel, score_col="score", target_col="fwd_return")
+    # Cross-sectional Rank IC always uses unshifted `fwd_return` (never `realized_return`),
+    # shifted by `-delay_days` when evaluating a delayed signal on its actual execution bar.
+    if delay_days > 0:
+        ic_panel = panel.sort_values(["symbol", "timestamp"], kind="mergesort").reset_index(drop=True)
+        by_sym = ic_panel.groupby("symbol", sort=False)
+        contiguous = (by_sym["timestamp"].shift(-delay_days) - ic_panel["timestamp"]) == pd.Timedelta(days=delay_days)
+        ic_panel["fwd_return"] = by_sym["fwd_return"].shift(-delay_days).where(contiguous)
+    else:
+        ic_panel = panel
+    ic = cross_sectional_rank_ic(ic_panel, score_col="score", target_col="fwd_return")
     sr_per_period = float(metrics["net_sharpe"]) / math.sqrt(PERIODS_PER_YEAR)
     dsr_38 = deflated_sharpe_ratio(
         sharpe=sr_per_period,

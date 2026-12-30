@@ -32,6 +32,7 @@ import os
 import re
 import threading
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -174,7 +175,19 @@ def okx_get_json(
         if resp.status_code >= 400:
             raise RuntimeError(f"OKX HTTP {resp.status_code} for {url}: {resp.text[:200]}")
 
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            if attempt >= max_retries:
+                raise RuntimeError(
+                    f"OKX invalid JSON (HTTP {resp.status_code}) for {url}: {resp.text[:200]}"
+                ) from exc
+            time.sleep(delay)
+            continue
+        if not isinstance(payload, dict):
+            raise RuntimeError(
+                f"OKX unexpected JSON payload type {type(payload).__name__} for {url}"
+            )
         code = str(payload.get("code", ""))
         if code == OKX_CODE_OK:
             return payload
@@ -352,19 +365,22 @@ def _extract_funding_settlements_df(
         return empty
 
     csv_frames: list[pd.DataFrame] = []
-    if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-            for member in zf.namelist():
-                if member.endswith("/") or member.startswith("__MACOSX"):
-                    continue
-                if member.lower().endswith(".csv") or len(zf.namelist()) == 1:
-                    text = zf.read(member).decode("utf-8", errors="replace")
-                    if text.strip():
-                        csv_frames.append(pd.read_csv(io.StringIO(text)))
-    else:
-        text = raw_bytes.decode("utf-8", errors="replace")
-        if text.strip():
-            csv_frames.append(pd.read_csv(io.StringIO(text)))
+    try:
+        if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for member in zf.namelist():
+                    if member.endswith("/") or member.startswith("__MACOSX"):
+                        continue
+                    if member.lower().endswith(".csv") or len(zf.namelist()) == 1:
+                        text = zf.read(member).decode("utf-8", errors="replace")
+                        if text.strip():
+                            csv_frames.append(pd.read_csv(io.StringIO(text)))
+        else:
+            text = raw_bytes.decode("utf-8", errors="replace")
+            if text.strip():
+                csv_frames.append(pd.read_csv(io.StringIO(text)))
+    except (zipfile.BadZipFile, pd.errors.ParserError, UnicodeDecodeError):
+        return empty
 
     if not csv_frames:
         return empty
@@ -531,13 +547,13 @@ def _fetch_paginated_candles(
     end_ts: pd.Timestamp,
     *,
     limiter: _RateLimiter,
-    is_price_only: bool = False,
     limit: int = 100,
 ) -> list[list[Any]]:
     """Paginate backward through OKX `history-*candles` using `after` cursor (exclusive)."""
     start_ms = int(start_ts.timestamp() * 1000)
-    # Request from end_ts + 2 days so the inclusive end_ts 1Dutc bar is returned first.
-    after_ms: int | None = int((end_ts + pd.Timedelta(days=2)).timestamp() * 1000)
+    # Use end_ts + 1h (exclusive) so the final 1Dutc bar (opening at end_ts 00:00Z) is returned
+    # without fetching end_ts + 1d (which could cross the locked holdout boundary).
+    after_ms: int | None = int((end_ts + pd.Timedelta(hours=1)).timestamp() * 1000)
     rows_by_ts: dict[str, list[Any]] = {}
 
     for _ in range(100):
@@ -556,7 +572,10 @@ def _fetch_paginated_candles(
             if not row:
                 continue
             ts_str = str(row[0])
-            ts_ms = int(ts_str)
+            try:
+                ts_ms = int(ts_str)
+            except ValueError:
+                continue
             rows_by_ts[ts_str] = row
             if oldest_ms is None or ts_ms < oldest_ms:
                 oldest_ms = ts_ms
@@ -577,11 +596,15 @@ def _fetch_funding_history_api(
     end_ts: pd.Timestamp,
     *,
     limiter: _RateLimiter,
+    allow_holdout_download: bool = False,
 ) -> pd.DataFrame:
     """Fetch recent (<=90d) funding settlements via `/api/v5/public/funding-rate-history`."""
     start_ms = int(start_ts.timestamp() * 1000)
-    end_ms = int((end_ts + pd.Timedelta(days=2)).timestamp() * 1000)
-    after_ms: int | None = end_ms
+    raw_end = end_ts + pd.Timedelta(days=1)
+    if not allow_holdout_download:
+        raw_end = min(raw_end, pd.Timestamp(HOLDOUT_START, tz="UTC"))
+    end_ms = int(raw_end.timestamp() * 1000) - 1
+    after_ms: int | None = end_ms + 1
     records: list[dict[str, Any]] = []
 
     for _ in range(20):
@@ -683,7 +706,16 @@ class _MonthlyOrderRecordCache:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._month_locks: dict[str, threading.Lock] = {}
         self._blobs: dict[str, list[bytes]] = {}
+
+    def _get_month_lock(self, ym: str) -> threading.Lock:
+        with self._lock:
+            lock = self._month_locks.get(ym)
+            if lock is None:
+                lock = threading.Lock()
+                self._month_locks[ym] = lock
+            return lock
 
     def get_month_blobs(
         self,
@@ -692,18 +724,25 @@ class _MonthlyOrderRecordCache:
         *,
         limiter: _RateLimiter,
     ) -> list[bytes]:
+        # Fast path under brief global lock; HTTP I/O happens under the per-month lock only.
         with self._lock:
-            if ym in self._blobs:
-                return self._blobs[ym]
+            cached = self._blobs.get(ym)
+        if cached is not None:
+            return cached
 
-        # Download once outside the lock? Use per-month serialization so 56 threads never
-        # redundantly pull the same multi-MB monthly bundle simultaneously.
-        with self._lock:
-            if ym in self._blobs:
-                return self._blobs[ym]
+        month_lock = self._get_month_lock(ym)
+        with month_lock:
+            with self._lock:
+                cached = self._blobs.get(ym)
+            if cached is not None:
+                return cached
             blobs = self._download_month_blobs(client, ym, limiter=limiter)
-            self._blobs[ym] = blobs
-            return blobs
+            # Only cache successful downloads so transient outages do not poison the month.
+            if blobs is not None:
+                with self._lock:
+                    self._blobs[ym] = blobs
+                return blobs
+            return []
 
     @staticmethod
     def _download_month_blobs(
@@ -711,23 +750,41 @@ class _MonthlyOrderRecordCache:
         ym: str,
         *,
         limiter: _RateLimiter,
-    ) -> list[bytes]:
+        max_retries: int = 3,
+        base_delay_s: float = 0.5,
+    ) -> list[bytes] | None:
         path = f"cdn/okex/traderecords/swaprate/monthly/{ym}"
         params = {"t": str(int(time.time() * 1000)), "path": path}
-        limiter.wait()
-        try:
-            resp = client.get(f"{BASE_URL}/priapi/v5/broker/public/orderRecord", params=params)
-        except httpx.HTTPError:
-            return []
-        if resp.status_code != 200:
-            return []
+        resp: httpx.Response | None = None
+        for attempt in range(max_retries + 1):
+            limiter.wait()
+            delay = min(base_delay_s * (2 ** attempt), 8.0)
+            try:
+                resp = client.get(f"{BASE_URL}/priapi/v5/broker/public/orderRecord", params=params)
+            except httpx.HTTPError:
+                if attempt >= max_retries:
+                    return None
+                time.sleep(delay)
+                continue
+            if resp.status_code == 429 or 500 <= resp.status_code < 600:
+                if attempt >= max_retries:
+                    return None
+                time.sleep(_retry_after_seconds(resp, delay))
+                continue
+            if resp.status_code != 200:
+                return None
+            break
+        if resp is None:
+            return None
         ctype = resp.headers.get("content-type", "").lower()
         if "json" not in ctype:
             return [resp.content] if resp.content else []
         try:
             payload = resp.json()
         except ValueError:
-            return []
+            return None
+        if not isinstance(payload, dict):
+            return None
         urls = _extract_archive_urls(payload)
         blobs: list[bytes] = []
         for url in urls:
@@ -767,6 +824,19 @@ def _fetch_order_record_funding(
     return pd.concat(parts, ignore_index=True).drop_duplicates(subset=["dt_hr"], keep="last")
 
 
+def _missing_funding_days(
+    expected_days: set[pd.Timestamp],
+    settlement_parts: list[pd.DataFrame],
+) -> list[pd.Timestamp]:
+    if not settlement_parts:
+        return sorted(expected_days)
+    covered: set[pd.Timestamp] = set()
+    for part in settlement_parts:
+        if not part.empty:
+            covered.update(pd.to_datetime(part["dt_hr"], utc=True).dt.floor("D"))
+    return sorted(expected_days - covered)
+
+
 def fetch_symbol(
     raw_symbol: str,
     start_ts: pd.Timestamp,
@@ -775,6 +845,7 @@ def fetch_symbol(
     limiter: _RateLimiter,
     order_record_cache: _MonthlyOrderRecordCache,
     timeout_s: float = 20.0,
+    allow_holdout_download: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Fetch candles, mark/index basis, and realized funding for one `UNIVERSE_56` symbol."""
     inst_id = binance_to_okx_inst_id(raw_symbol)
@@ -815,9 +886,9 @@ def fetch_symbol(
             start_ts,
             end_ts,
             limiter=limiter,
-            is_price_only=True,
         )
         mark_df = parse_okx_price_candles(raw_mark, "mark_close")
+        mark_df = mark_df.loc[(mark_df["timestamp"] >= start_ts) & (mark_df["timestamp"] <= end_ts)].copy()
 
         raw_index = _fetch_paginated_candles(
             client,
@@ -826,11 +897,12 @@ def fetch_symbol(
             start_ts,
             end_ts,
             limiter=limiter,
-            is_price_only=True,
         )
         index_df = parse_okx_price_candles(raw_index, "index_close")
+        index_df = index_df.loc[(index_df["timestamp"] >= start_ts) & (index_df["timestamp"] <= end_ts)].copy()
 
-        # Historical funding fallback cascade; concatenate raw settlements before aggregating.
+        # Historical funding fallback cascade; realized tiers (1-3) take precedence over Tier 4.
+        expected_days = set(candles_df["timestamp"])
         settlement_parts: list[pd.DataFrame] = []
         sources_used: list[str] = []
 
@@ -848,13 +920,14 @@ def fetch_symbol(
             settlement_parts.append(mdh_monthly)
             sources_used.append("mdh_monthly")
 
-        # 2. Fallback: priapi monthly swaprate archive (cached once per month across all symbols).
-        if not settlement_parts:
+        # 2. Fallback: priapi monthly swaprate archive for any still-missing days.
+        missing = _missing_funding_days(expected_days, settlement_parts)
+        if missing:
             or_df = _fetch_order_record_funding(
                 client,
                 inst_id,
-                start_ts,
-                end_ts,
+                missing[0],
+                missing[-1],
                 cache=order_record_cache,
                 limiter=limiter,
             )
@@ -862,14 +935,15 @@ def fetch_symbol(
                 settlement_parts.append(or_df)
                 sources_used.append("order_record")
 
-        # 3. Fallback: market-data-history daily archives.
-        if not settlement_parts:
+        # 3. Fallback: market-data-history daily archives for any still-missing days.
+        missing = _missing_funding_days(expected_days, settlement_parts)
+        if missing:
             mdh_daily = _fetch_market_data_history_funding(
                 client,
                 inst_family,
                 inst_id,
-                start_ts,
-                end_ts,
+                missing[0],
+                missing[-1],
                 date_aggr_type="daily",
                 limiter=limiter,
             )
@@ -887,15 +961,21 @@ def fetch_symbol(
                 tail_start,
                 end_ts,
                 limiter=limiter,
+                allow_holdout_download=allow_holdout_download,
             )
             if not recent_df.empty:
                 settlement_parts.append(recent_df)
                 sources_used.append("funding_rate_history")
 
     if settlement_parts:
+        # Keep first so realized archive tiers (1-3) are never overwritten by Tier 4 indicative rates.
         all_settlements = pd.concat(settlement_parts, ignore_index=True).drop_duplicates(
-            subset=["dt_hr"], keep="last"
+            subset=["dt_hr"], keep="first"
         )
+        # Drop any settlement inside the locked holdout window so fwd_funding_1d on 2025-10-31 stays NaN.
+        if not allow_holdout_download:
+            holdout_ts = pd.Timestamp(HOLDOUT_START, tz="UTC")
+            all_settlements = all_settlements.loc[all_settlements["dt_hr"] < holdout_ts].copy()
         funding_df = aggregate_funding_settlements(all_settlements)
     else:
         funding_df = pd.DataFrame(columns=["timestamp", "funding_1d", "fwd_funding_1d"])
@@ -932,14 +1012,14 @@ def fetch_symbol(
 
 def _atomic_write_parquet(df: pd.DataFrame, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     df.to_parquet(tmp_path, index=False)
     os.replace(tmp_path, path)
 
 
 def _atomic_write_json(payload: dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(tmp_path, path)
 
@@ -1171,6 +1251,11 @@ def main() -> None:
         action="store_true",
         help="Explicitly allow downloading dates >= 2025-11-01 (locked holdout).",
     )
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="Write partial panel even if one or more symbols raised fetch errors.",
+    )
     parser.add_argument("--max-workers", type=int, default=6, help="Concurrent symbol workers.")
     parser.add_argument("--rps", type=float, default=8.0, help="Shared rate limit (requests/sec).")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output artifacts directory.")
@@ -1208,6 +1293,7 @@ def main() -> None:
                     end_ts,
                     limiter=limiter,
                     order_record_cache=order_record_cache,
+                    allow_holdout_download=args.allow_holdout_download,
                 ): sym
                 for sym in symbols
             }
@@ -1234,6 +1320,14 @@ def main() -> None:
                     progress.update(status=f"{sym} ERROR")
                     progress.advance(1, counted=False)
 
+    errors = [m for m in manifest_symbols if m.get("status") == "error"]
+    if errors and not args.allow_partial:
+        failed_list = ", ".join(sorted(m["raw_symbol"] for m in errors))
+        raise RuntimeError(
+            f"Fetch failed for {len(errors)} symbol(s) [{failed_list}]; refusing to overwrite "
+            "existing panel (pass --allow-partial to override)."
+        )
+
     if not frames:
         raise RuntimeError("No data fetched from okx.com.")
 
@@ -1243,10 +1337,17 @@ def main() -> None:
         .reset_index(drop=True)
     )
     holdout_ts = pd.Timestamp(HOLDOUT_START, tz="UTC")
-    if not args.allow_holdout_download and panel["timestamp"].max() >= holdout_ts:
-        raise RuntimeError(
-            f"Safety abort: fetched OKX panel reached {panel['timestamp'].max()} >= {HOLDOUT_START}."
-        )
+    if not args.allow_holdout_download:
+        if panel["timestamp"].max() >= holdout_ts:
+            raise RuntimeError(
+                f"Safety abort: fetched OKX panel reached {panel['timestamp'].max()} >= {HOLDOUT_START}."
+            )
+        boundary_day = holdout_ts - pd.Timedelta(days=1)
+        boundary_rows = panel.loc[panel["timestamp"] == boundary_day]
+        if not boundary_rows.empty and boundary_rows["fwd_funding_1d"].notna().any():
+            raise RuntimeError(
+                f"Safety abort: fwd_funding_1d on {boundary_day:%Y-%m-%d} contains holdout settlements."
+            )
 
     parquet_path = args.out_dir / "okx_panel_1d.parquet"
     manifest_path = args.out_dir / "fetch_manifest.json"

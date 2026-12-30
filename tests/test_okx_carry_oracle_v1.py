@@ -23,6 +23,7 @@ from experiments.okx_carry_oracle_v1.compare_oracles import (
 from experiments.okx_carry_oracle_v1.fetch_data import (
     HOLDOUT_START,
     OKX_BAR,
+    _MonthlyOrderRecordCache,
     _RateLimiter,
     okx_get_json,
     parse_okx_candles,
@@ -282,7 +283,8 @@ def test_spec_smoke_and_compare_oracles_cp1252_artifacts(tmp_path: Path) -> None
 
 
 def test_okx_fetch_uses_market_history_endpoints() -> None:
-    fetch_src = Path("experiments/okx_carry_oracle_v1/fetch_data.py").read_text(encoding="utf-8")
+    fetch_path = Path(__file__).resolve().parents[1] / "experiments" / "okx_carry_oracle_v1" / "fetch_data.py"
+    fetch_src = fetch_path.read_text(encoding="utf-8")
     assert "/api/v5/market/history-candles" in fetch_src
     assert "/api/v5/market/history-mark-price-candles" in fetch_src
     assert "/api/v5/market/history-index-candles" in fetch_src
@@ -313,3 +315,104 @@ def test_operational_binance_respects_hl_eligibility() -> None:
     assert liquid.iloc[29:]["carry_taker"].eq(0.6).all()
     # THIN-USD stays masked across every bar including >= 30.
     assert thin[["carry", "carry_basis", "carry_taker"]].isna().all().all()
+
+
+def test_mask_bn_to_hl_eligibility_handles_unsorted_duplicate_index() -> None:
+    dates = pd.date_range("2025-01-01", periods=32, freq="D", tz="UTC")
+    hl_df = pd.DataFrame(
+        {"timestamp": dates, "symbol": "BTC-USD", "quote_volume": 2_000_000.0},
+        index=[0] * len(dates),
+    ).iloc[::-1]
+    bn_df = pd.DataFrame(
+        {"timestamp": dates, "symbol": "BTC-USD", "carry": 0.25, "carry_basis": 0.25, "carry_taker": 0.25}
+    )
+    out = mask_bn_to_hl_eligibility(hl_df, bn_df).sort_values("timestamp")
+    assert out.iloc[:29]["carry_taker"].isna().all()
+    assert out.iloc[29:]["carry_taker"].eq(0.25).all()
+
+
+def test_okx_get_json_handles_non_json_and_non_dict() -> None:
+    limiter = _RateLimiter(rps=1000.0)
+
+    def handler_html(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>waf</html>")
+
+    with httpx.Client(transport=httpx.MockTransport(handler_html)) as client:
+        with pytest.raises(RuntimeError, match="invalid JSON"):
+            okx_get_json(client, "https://www.okx.com/test", limiter=limiter, max_retries=1, base_delay_s=0.001)
+
+    def handler_list(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["not", "a", "dict"])
+
+    with httpx.Client(transport=httpx.MockTransport(handler_list)) as client:
+        with pytest.raises(RuntimeError, match="unexpected JSON payload type"):
+            okx_get_json(client, "https://www.okx.com/test", limiter=limiter, max_retries=0, base_delay_s=0.001)
+
+
+def test_order_record_cache_does_not_cache_transient_failure() -> None:
+    cache = _MonthlyOrderRecordCache()
+    limiter = _RateLimiter(rps=1000.0)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(503, text="busy")
+        if "orderRecord" in str(request.url):
+            return httpx.Response(200, json={"code": "0", "data": [{"url": "https://static.okx.com/ok.zip"}]})
+        return httpx.Response(200, content=_zip_csv("f.csv", "instId,fundingRate,fundingTime\nBTC-USDT-SWAP,0.0001,1704067200000\n"))
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        blobs = cache.get_month_blobs(client, "202401", limiter=limiter)
+    assert len(blobs) == 1
+    assert calls["n"] == 3
+
+
+def test_fetch_data_drops_holdout_settlements_on_boundary_day() -> None:
+    from experiments.okx_carry_oracle_v1.fetch_data import fetch_symbol
+
+    t_in = _ms("2025-10-31T16:00:00Z")
+    t_holdout = _ms("2025-11-01T08:00:00Z")
+    funding_csv = (
+        "instId,realizedRate,fundingTime\n"
+        f"BTC-USDT-SWAP,0.0002,{t_in}\n"
+        f"BTC-USDT-SWAP,0.0009,{t_holdout}\n"
+    )
+    zip_bytes = _zip_csv("btc.csv", funding_csv)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "history-candles" in url:
+            return httpx.Response(200, json={"code": "0", "data": [[str(_ms("2025-10-31T00:00:00Z")), "100", "101", "99", "100", "1", "10", "1000", "1"]]})
+        if "history-mark-price-candles" in url or "history-index-candles" in url:
+            return httpx.Response(200, json={"code": "0", "data": [[str(_ms("2025-10-31T00:00:00Z")), "100", "101", "99", "100", "1"]]})
+        if "market-data-history" in url:
+            return httpx.Response(200, json={"code": "0", "data": [{"url": "https://static.okx.com/btc.zip"}]})
+        if "btc.zip" in url:
+            return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(200, json={"code": "0", "data": []})
+
+    orig_client = httpx.Client
+
+    class _MockedClient(orig_client):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    import experiments.okx_carry_oracle_v1.fetch_data as fd
+    prev = fd.httpx.Client
+    fd.httpx.Client = _MockedClient  # type: ignore[assignment]
+    try:
+        frame, _ = fetch_symbol(
+            "BTCUSDT",
+            pd.Timestamp("2025-10-31", tz="UTC"),
+            pd.Timestamp("2025-10-31", tz="UTC"),
+            limiter=_RateLimiter(rps=1000.0),
+            order_record_cache=_MonthlyOrderRecordCache(),
+            allow_holdout_download=False,
+        )
+    finally:
+        fd.httpx.Client = prev  # type: ignore[assignment]
+
+    assert frame.loc[0, "funding_1d"] == pytest.approx(0.0002)
+    assert pd.isna(frame.loc[0, "fwd_funding_1d"])
